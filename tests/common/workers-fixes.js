@@ -173,6 +173,48 @@ Test.push('Workers fixes', function(next) {
 		});
 	});
 
+	// FlowStream: a worker thread uses the directory of the app as a fork does ("import" is a file of the app)
+	arr.push(function(resume) {
+
+		var prev = F.directory;
+		var app = Path.join(TMP, 'app');
+		Fs.mkdirSync(app, { recursive: true });
+		Fs.writeFileSync(Path.join(app, 'rootprobe.js'), 'exports.install = function(flow) { require(\'fs\').writeFileSync(require(\'path\').join(F.path.root(), \'root_\' + flow.$schema.id + \'.txt\'), F.path.root()); };');
+		F.dir(app);
+
+		var root = function(mode, callback) {
+			var meta = { id: 'rootprobe' + mode, name: 'rootprobe', import: 'rootprobe.js', components: {}, design: {}, variables: {} };
+			var out = Path.join(app, 'root_' + meta.id + '.txt');
+			FlowStreamWorker.init(meta, mode, function(err, instance) {
+				var ts = Date.now();
+				var check = function() {
+					var value = Fs.existsSync(out) ? Fs.readFileSync(out, 'utf8') : '';
+					if (value || Date.now() - ts > 10000) {
+						instance.flow.$destroyed = true;
+						if (instance.flow.terminate)
+							instance.flow.terminate();
+						else
+							instance.flow.kill('SIGKILL');
+						callback(value);
+					} else
+						setTimeout(check, 100);
+				};
+				check();
+			});
+		};
+
+		var same = value => value && Path.resolve(value) === Path.resolve(app);
+
+		root('worker', function(value) {
+			Test.print('FlowStream worker thread: the root is the directory of the app', same(value) ? null : 'The root is ' + (value || 'unknown, the import was not loaded'));
+			root('fork', function(value) {
+				Test.print('FlowStream fork: the root is the directory of the app', same(value) ? null : 'The root is ' + (value || 'unknown, the import was not loaded'));
+				F.dir(prev);
+				resume();
+			});
+		});
+	});
+
 	// Loading total5 from "node -e"
 	arr.push(function(resume) {
 		var index = JSON.stringify(Path.join(__dirname, '../../index'));
