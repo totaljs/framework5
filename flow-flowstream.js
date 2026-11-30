@@ -1511,10 +1511,13 @@ function init_worker(meta, type, callback) {
 
 	var forkargs = [F.directory, '--fork'];
 	var forkopt = { serialization: 'json', detached: false };
-	var workeropt = { workerData: meta };
+	// A worker thread gets the directory of the app (and "--insecure") like a fork, in its process.argv
+	var workeropt = { workerData: meta, argv: [F.directory] };
 
-	if (F.config.$insecure)
+	if (F.config.$insecure) {
 		forkargs.push('--insecure');
+		workeropt.argv.push('--insecure');
+	}
 
 	if (meta.memory) {
 		forkopt.execArgv = process.execArgv.concat('--max-old-space-size=' + meta.memory);
@@ -3504,7 +3507,7 @@ if (process.argv[1] && process.argv[1].endsWith('flow-flowstream.js')) {
 
 	// Runs the worker
 	if (W.workerData) {
-		F.dir(F.path.join(__dirname, '../'));
+		F.dir(process.argv[2] || F.path.join(__dirname, '../'));
 		exports.init(W.workerData);
 	}
 

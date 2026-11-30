@@ -104,6 +104,7 @@
 - fixed `fields()` before `autoquery()` and `autoqueryjson()`: later queries no longer select extra columns
 - fixed `gridfields()` with an empty or missing value
 - fixed the `memory` key of FlowStream, it did not limit the heap of forks and worker threads
+- fixed the root of the app in a FlowStream worker thread, it was the `node_modules` directory: the files of the app (e.g. the `import` option) were not found and the FlowStream did not start; the worker gets the directory of the app and `--insecure` like a fork
 - fixed `$.send(null)` in FlowStream: `end` fired once per output and a paused output stopped the message for the next outputs
 - fixed `TRANSFORM()` without a callback: `$.invalid()` threw a `TypeError` and the Promise never settled
 - fixed `F.worker.isfork`, it was `true` in worker threads and `false` in forks
