@@ -106,7 +106,8 @@ global.PROMISIFY = function(fn, a, b, c) {
 
 global.BLOCKED = function($, limit, expire) {
 
-	var key = $.ip;
+	// "$" can be a custom key (e.g. email or user ID)
+	var key = typeof($) === 'string' ? $ : $.ip;
 
 	if (limit === -1 || limit === null) {
 		delete F.temporary.bans[key];
