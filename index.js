@@ -799,6 +799,10 @@ F.load = async function(types, callback, clear = true) {
 	if (!types.length || types.includes('config')) {
 		config = await read(F.path.root('config'));
 		config && F.loadconfig(config);
+
+		// A local configuration (e.g. not stored in a repository), it overwrites values from the "/config" file
+		config = await read(F.path.root('config-local'));
+		config && F.loadconfig(config);
 	}
 
 	if (!types.length || types.includes('version')) {
