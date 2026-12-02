@@ -14,6 +14,14 @@ var filename2 = PATH.root('runtime2.js');
 // The script is evaluated by the 5-second service of the framework
 Fs.writeFileSync(filename, 'global.RUNTIMESCRIPT = (global.RUNTIMESCRIPT || 0) + 1;\nglobal.RUNTIMESCRIPTOS = typeof(require(\'node:os\').platform);');
 
+// Captures the output of the console
+var logs = [];
+var consolelog = console.log;
+console.log = function(...args) {
+	logs.push(args.join(' '));
+	consolelog.apply(console, args);
+};
+
 F.run({ port: PORT, release: true, watcher: false });
 
 ON('ready', function() {
@@ -32,6 +40,9 @@ ON('ready', function() {
 			Test.print('The script is evaluated once', global.RUNTIMESCRIPT === 1 && global.RUNTIMESCRIPTOS === 'function' ? null : 'Unexpected value: ' + global.RUNTIMESCRIPT + ', ' + global.RUNTIMESCRIPTOS);
 			Test.print('The file of the script is removed', Fs.existsSync(filename) ? 'The file exists' : null);
 
+			var runs = logs.filter(line => (/^--- RUN --- \[ \d{4}-\d\d-\d\d \d\d:\d\d:\d\d \] --------> \/runtime\.js$/).test(line));
+			Test.print('The run of the script is printed to the console', runs.length === 1 ? null : 'Printed: ' + runs.length + 'x');
+
 			// A script with an error: the app must survive, the file is removed
 			DEF.onError = err => errors.push(err);
 			Fs.writeFileSync(filename, 'global.RUNTIMESCRIPT = 100;\nthrow new Error(\'Runtime script\');');
@@ -49,6 +60,7 @@ ON('ready', function() {
 		});
 
 		arr.async(function() {
+			console.log = consolelog;
 			Fs.rmSync(filename, { force: true });
 			Fs.rmSync(filename2, { force: true });
 			next();

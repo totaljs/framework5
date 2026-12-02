@@ -2,6 +2,8 @@
 0.0.21
 ========================
 
+- improved the one-way runtime script (`runtime.js`), its run is printed to the console: `--- RUN --- [ 2026-12-02 09:49:26 ] --------> /runtime.js`
+
 ========================
 0.0.20
 ========================

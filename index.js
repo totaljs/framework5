@@ -1260,6 +1260,9 @@ function runtimescript() {
 				if (err)
 					return;
 
+				// The same format as the watcher uses for changed files
+				console.log('--- RUN --- [ ' + new Date().format('yyyy-MM-dd HH:mm:ss') + ' ] --------> /' + F.config.$script.replace(/^\//, ''));
+
 				try {
 					(new Function('require', body))(require);
 				} catch (e) {
