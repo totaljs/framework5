@@ -1,4 +1,11 @@
 /* eslint-disable */
+
+// The state before the framework and the tools create the directory
+const DATABASES = require('path').join(__dirname, 'databases');
+const REVISIONSFILE = require('path').join(DATABASES, 'memorize_revisions.json');
+const HASDATABASES = require('fs').existsSync(DATABASES);
+const HASREVISIONSFILE = require('fs').existsSync(REVISIONSFILE);
+
 require('../../index'); // Total.js framework v5
 require('../../test'); // Unit test module
 
@@ -14,6 +21,12 @@ const PORT = 8481;
 require('../../remote').tools();
 
 CONF.$imprint = false;
+
+// MEMORIZE('revisions') of the tools is written when the app is exiting, so its file is removed after that
+process.on('exit', function() {
+	!HASREVISIONSFILE && remove(REVISIONSFILE);
+	!HASDATABASES && remove(DATABASES);
+});
 
 NEWACTION('McpFixes|crash', {
 	name: 'Crash async',
@@ -92,7 +105,7 @@ ON('ready', function() {
 				try {
 					// App_info answers without the file with the stats of the app
 					var info = await ACTION('App_info').promise();
-					if (!info || !info.framework || info.node !== process.version)
+					if (!info || !info.framework || info.node !== process.version || !(/totaljs\/skills\/.*COOKBOOK\.md$/).test(info.documentation))
 						errors.push('App_info: ' + JSON.stringify(info));
 
 					// A path without the leading "/"

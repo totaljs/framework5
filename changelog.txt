@@ -2,6 +2,12 @@
 0.0.21
 ========================
 
+- added the MCP tool `App_docs`, it returns the Total.js 5 cookbook from GitHub (`https://raw.githubusercontent.com/totaljs/skills/main/COOKBOOK.md`)
+	- without arguments it returns the list of sections, `section` (a number or a part of the name) returns the text of the section and `search` returns the matching lines
+	- the downloaded version is cached in the memory and verified on GitHub (`ETag`) every 5 minutes, the cached version is used when GitHub is not available
+	- `require('total5/remote').docs.url` changes the address of the documentation (a Markdown with the sections `## 1. Name`)
+- changed the documentation of the MCP tool `App_info` to the Total.js 5 cookbook, its description refers to `App_docs`
+- added default instructions for the AI to the MCP proxy (`require('total5/remote').proxy()`), custom `Total.mcp.instructions` are kept
 - improved the one-way runtime script (`runtime.js`), its run is printed to the console: `--- RUN --- [ 2026-12-02 09:49:26 ] --------> /runtime.js`
 
 ========================

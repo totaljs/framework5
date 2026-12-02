@@ -30,8 +30,14 @@ const MCP_HEADER = '> Total.js MCP proxy';
 const MCP_VERSION = 1;
 const RULE = 'mcp';
 const ERR_OFFLINE = 'App is offline.';
+const MCP_INSTRUCTIONS = 'The tools "App_*" work with a Total.js 5 project. Call "App_info" first. Before writing or changing a code of the project, call "App_docs" for the list of sections of the Total.js 5 cookbook and read the sections related to the task.';
 const WSCLIENTS = [];
 const CONCAT = [];
+
+// Total.js 5 cookbook for the MCP tool "App_docs" (the raw Markdown from GitHub)
+const DOCS_URL = 'https://raw.githubusercontent.com/totaljs/skills/main/COOKBOOK.md';
+const DOCS_EXPIRE = 300000; // 5 minutes
+const DOCS = { url: DOCS_URL, sections: null, etag: '', checked: 0, pending: null };
 
 let REVISIONS = null;
 let ADMIN = null;
@@ -677,6 +683,10 @@ exports.proxy = function(socket) {
 
 	Total.mcp.refresh();
 
+	// Instructions for the AI (sent in the answer of "initialize"), custom instructions are kept
+	if (!Total.mcp.instructions)
+		Total.mcp.instructions = MCP_INSTRUCTIONS;
+
 	socket.on('close', function(client) {
 		Total.syslog('MCP edit --> disconnected: ' + client.ip + ' --> ' + client.query.id);
 		if (client.callbacks) {
@@ -766,10 +776,9 @@ function tools() {
 	NEWACTION('App_info', {
 		summary: `Returns general information about the current project, including its name, framework, version, runtime, and other relevant project metadata. Use it to understand the project environment before inspecting or modifying the project.
 
-IMPORTANT: When documentation is provided, consult the documentation
-before implementing or modifying framework-specific code. Follow links
-from the documentation as needed and prefer it over assumptions or
-general framework knowledge.`,
+IMPORTANT: Consult the documentation before implementing or modifying
+framework-specific code: call the tool "App_docs", it returns the sections
+of the documentation. Prefer it over assumptions or general framework knowledge.`,
 		output: 'name,version,hostname,framework,node,platform,documentation',
 		internal: RULE,
 		action: async function($) {
@@ -786,7 +795,8 @@ general framework knowledge.`,
 			let app = stats?.stats?.[0]?.app;
 
 			let response = {};
-			response.documentation = 'https://github.com/totaljs/aicontext/blob/main/readme.md';
+			// Total.js 5 cookbook, the tool "App_docs" returns its sections
+			response.documentation = DOCS.url;
 			response.name = app?.name;
 			response.version = stats?.stats?.[0]?.version?.app;
 			response.hostname = app?.url;
@@ -1311,9 +1321,189 @@ general framework knowledge.`,
 			});
 		}
 	});
+
+	NEWACTION('App_docs', {
+		summary: `Returns the Total.js 5 cookbook (recipes and conventions for building apps on this framework), the current version is downloaded from GitHub.
+
+- without arguments it returns the list of sections, call it first
+- "section" (a number or a part of the name of the section) returns the whole text of the section
+- "search" returns the lines of the cookbook that contain the text, with the numbers of their sections
+
+IMPORTANT: read the related sections before implementing or modifying framework-specific code and prefer them over assumptions or general framework knowledge.`,
+		input: 'section,search',
+		output: 'url,sections:[id:Number,name,size:Number],id:Number,name,content,items:[id:Number,name,text],truncated:Boolean',
+		internal: RULE,
+		action: function($, model) {
+
+			// The documentation doesn't depend on the project, so the tool isn't forwarded to the connected project
+			docs(function(err, doc) {
+
+				if (err) {
+					$.invalid(err);
+					return;
+				}
+
+				const response = {};
+				response.url = DOCS.url;
+
+				if (model.section) {
+
+					let section = docssection(doc, model.section + '');
+					if (section) {
+						response.id = section.id;
+						response.name = section.name;
+						response.content = section.content;
+						$.callback(response);
+					} else
+						$.invalid('The section "' + model.section + '" not found, call the tool without arguments for the list of sections.');
+
+					return;
+				}
+
+				if (model.search) {
+
+					const search = (model.search + '').toLowerCase();
+					const limit = 50;
+
+					response.items = [];
+					response.truncated = false;
+
+					for (let section of doc.sections) {
+						for (let line of section.lines) {
+							if (line.toLowerCase().indexOf(search) !== -1) {
+								if (response.items.length >= limit) {
+									response.truncated = true;
+									break;
+								}
+								response.items.push({ id: section.id, name: section.name, text: line.trim().max(200, '...') });
+							}
+						}
+					}
+
+					$.callback(response);
+					return;
+				}
+
+				response.sections = [];
+
+				for (let section of doc.sections)
+					response.sections.push({ id: section.id, name: section.name, size: section.content.length });
+
+				$.callback(response);
+			});
+		}
+	});
 }
 
 exports.tools = tools;
+
+// The state of the documentation for "App_docs", "docs.url" can be changed to a custom Markdown with the sections "## 1. Name"
+exports.docs = DOCS;
+
+// Parses the cookbook to sections according to the headers "## 1. Name"
+function docsparse(body) {
+
+	const sections = [];
+	const lines = body.split('\n');
+	let section = null;
+	let code = false;
+
+	for (let line of lines) {
+
+		// Headers inside a block of code are not headers
+		if (line.substring(0, 3) === '```')
+			code = !code;
+
+		let match = code ? null : line.match(/^## (\d+)\. (.+)$/);
+		if (match) {
+			section = { id: +match[1], name: match[2].trim(), lines: [] };
+			sections.push(section);
+		}
+
+		section && section.lines.push(line);
+	}
+
+	for (let section of sections)
+		section.content = section.lines.join('\n').trim();
+
+	return sections;
+}
+
+// Finds a section according to its number or a part of its name
+function docssection(doc, value) {
+
+	value = value.trim().toLowerCase();
+
+	let id = (/^\d+$/).test(value) ? +value : 0;
+
+	for (let section of doc.sections) {
+		if (id ? section.id === id : section.name.toLowerCase() === value)
+			return section;
+	}
+
+	if (!id) {
+		for (let section of doc.sections) {
+			if (section.name.toLowerCase().indexOf(value) !== -1)
+				return section;
+		}
+	}
+}
+
+// Returns the cookbook: callback(err, doc)
+// The downloaded version is cached in the memory and verified on GitHub (ETag) after "DOCS_EXPIRE",
+// the cached version is used when GitHub is not available.
+function docs(callback) {
+
+	if (DOCS.sections && DOCS.checked > Date.now() - DOCS_EXPIRE) {
+		callback(null, DOCS);
+		return;
+	}
+
+	// A download is in progress
+	if (DOCS.pending) {
+		DOCS.pending.push(callback);
+		return;
+	}
+
+	DOCS.pending = [callback];
+
+	const opt = {};
+	opt.url = DOCS.url;
+	opt.timeout = 10000;
+
+	if (DOCS.sections && DOCS.etag)
+		opt.headers = { 'If-None-Match': DOCS.etag };
+
+	opt.callback = function(err, response) {
+
+		let error = null;
+
+		if (!err && response.status === 200 && response.body) {
+			let sections = docsparse(response.body + '');
+			if (sections.length) {
+				DOCS.sections = sections;
+				DOCS.etag = response.headers ? response.headers.etag : '';
+				DOCS.checked = Date.now();
+			} else if (!DOCS.sections)
+				error = 'The documentation has an unexpected format: ' + DOCS.url;
+		} else if (!err && response.status === 304)
+			DOCS.checked = Date.now();
+		else if (!DOCS.sections)
+			error = 'The documentation is not available: ' + DOCS.url + ' (' + (err ? err.toString() : response.status) + ')';
+
+		// A failed verification of the cached version is repeated in a minute
+		if (!error && DOCS.checked <= Date.now() - DOCS_EXPIRE)
+			DOCS.checked = Date.now() - DOCS_EXPIRE + 60000;
+
+		const pending = DOCS.pending;
+		DOCS.pending = null;
+
+		for (let fn of pending)
+			fn(error, DOCS);
+	};
+
+	REQUEST(opt);
+}
 
 function customstreamer(callback, stream, done) {
 

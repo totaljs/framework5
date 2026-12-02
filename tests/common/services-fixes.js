@@ -1,4 +1,11 @@
 /* eslint-disable */
+
+// The state before the framework and the MCP tools create the directory (MEMORIZE('revisions'))
+const DATABASES = require('path').join(__dirname, 'databases');
+const REVISIONSFILE = require('path').join(DATABASES, 'memorize_revisions.json');
+const HASDATABASES = require('fs').existsSync(DATABASES);
+const HASREVISIONSFILE = require('fs').existsSync(REVISIONSFILE);
+
 require('../../index'); // Total.js framework v5
 require('../../test'); // Unit test module
 
@@ -8,6 +15,12 @@ function remove(path) {
 		require('fs').rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 	} catch (e) {}
 }
+
+// MEMORIZE('revisions') is written when the app is exiting, so its file is removed after that
+process.on('exit', function() {
+	!HASREVISIONSFILE && remove(REVISIONSFILE);
+	!HASDATABASES && remove(DATABASES);
+});
 
 const Net = require('net');
 const PORT = 8461;
@@ -229,7 +242,7 @@ ON('ready', function() {
 					Total.mcp.refreshforce();
 					var listed = Total.mcp.tools.filter(tool => tool.name.startsWith('App_')).length;
 					cleanup();
-					Test.print('remote (MCP tools): App_mkdir, App_read revision and the tools of the proxy', created && read.items[0].revision === 1 && listed === 12 ? null : 'Expected the folder in the project, revision 1 and 12 tools, got ' + created + ', ' + read.items[0].revision + ', ' + listed);
+					Test.print('remote (MCP tools): App_mkdir, App_read revision and the tools of the proxy', created && read.items[0].revision === 1 && listed === 13 ? null : 'Expected the folder in the project, revision 1 and 13 tools, got ' + created + ', ' + read.items[0].revision + ', ' + listed);
 					resume();
 				} catch (e) {
 					cleanup();
