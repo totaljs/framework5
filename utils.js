@@ -35,7 +35,6 @@ const REG_DATE = /(\d{1,2}\.\d{1,2}\.\d{4})|(\d{4}-\d{1,2}-\d{1,2})|(\d{1,2}:\d{
 const REG_DATEFORMAT = /YYYY|yyyy|YY|yy|MMMM|MMM|MM|M|dddd|DDDD|DDD|ddd|DD|dd|D|d|HH|H|hh|h|mm|m|ss|s|a|ww|w/g;
 const REG_STRFORMAT = /\{\d+\}/g;
 const REG_ASCII = /[^\u0000-\u007e]/g;
-const REG_TRAVELSE = /\.\/|%/; // ./ | % in the URL address
 const REG_PATH = /\\/g;
 const REG_TAGS = /<\/?[^>]+(>|$)/g;
 const REG_UA = /[a-z]+/gi;
@@ -6700,9 +6699,10 @@ exports.parseURI2 = function(url) {
 			split = url.split('/').slice(1);
 	}
 
-	// Stops path travelsation outside of "public" directory
-	if (index != -1)
-		url = url.replace(REG_TRAVELSE, '');
+	// Stops path traversal outside of the "public" directory: a file with ".." or "\" in its path is refused,
+	// the empty extension isn't allowed in "CONF.$httpfiles", so the request ends with 404
+	if (index != -1 && (url.includes('..') || url.includes('\\')))
+		return { key: '/', cache: '/', pathname: '/', search: search, file: true, ext: '', split: [] };
 
 	let key = index === -1 ? url.toLowerCase() : url;
 	return { key: key, cache: key, pathname: url, search: search, file: index != -1, ext: index == -1 ? '' : url.substring(index + 1), split: split };

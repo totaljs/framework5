@@ -35,6 +35,7 @@ tests.push('common/memorize-exit.js');
 tests.push('common/blocked.js');
 tests.push('common/config-local.js');
 tests.push('common/mcp-docs.js');
+tests.push('common/static-traversal.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');

@@ -2,6 +2,7 @@
 0.0.21
 ========================
 
+- fixed a path traversal in static files: a request such as `/%../file.mjs` returned a file outside of the `public` directory (only files whose extension was allowed after removing its first char, e.g. `.mjs`, `.scss`, `.xhtml`); a file with `..` or `\` in its path is refused with `404` now
 - improved the one-way runtime script (`runtime.js`), an empty file is kept and it's evaluated after its content is written
 - added the commands `start [port]` and `stop` to the `total5` binary:
 	- `total5 start 8000` starts the app from the current directory in the background, it works like `node index.js 8000 > logs/debug.log &` (the port is optional)
