@@ -36,6 +36,9 @@ tests.push('common/blocked.js');
 tests.push('common/config-local.js');
 tests.push('common/mcp-docs.js');
 tests.push('common/static-traversal.js');
+tests.push('common/multipart-limits.js');
+tests.push('common/websocket-limits.js');
+tests.push('common/websocket-frames.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');

@@ -11,8 +11,6 @@ const SOCKET_ALLOW_VERSION = ['13'];
 const SOCKET_COMPRESS = Buffer.from([0x00, 0x00, 0xFF, 0xFF]);
 const SOCKET_COMPRESS_OPTIONS = { windowBits: F.Zlib.Z_DEFAULT_WINDOWBITS };
 
-const CACHE_GML1 = [null, null, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
-const CACHE_GML2 = [null, null, null, null, null, null, null, null];
 const CONCAT = [null, null];
 
 const REG_WEBSOCKET = /websocket/i;
@@ -238,6 +236,12 @@ Controller.prototype.ondata = function(data) {
 	var ctrl = this;
 	var current = ctrl.current;
 
+	// Data received after closing (e.g. due to a size limit) aren't processed
+	if (ctrl.isclosed) {
+		current.buffer = null;
+		return;
+	}
+
 	if (data) {
 		if (current.buffer) {
 			CONCAT[0] = current.buffer;
@@ -247,8 +251,18 @@ Controller.prototype.ondata = function(data) {
 			current.buffer = data;
 	}
 
-	if (!ctrl.parse())
-		return;
+	// All complete frames are processed at once
+	while (ctrl.ondataframe());
+};
+
+// Processes one frame from the buffer, it returns "true" when the buffer contains next data
+Controller.prototype.ondataframe = function() {
+
+	var ctrl = this;
+	var current = ctrl.current;
+
+	if (ctrl.isclosed || !ctrl.parse())
+		return false;
 
 	if (!current.final && current.type !== 0x00)
 		current.type2 = current.type;
@@ -264,6 +278,13 @@ Controller.prototype.ondata = function(data) {
 				current.final && ctrl.parseinflate();
 			} else {
 				if (current.body) {
+					// A fragmented message can't be bigger than the limit of the route
+					if (current.body.length + current.data.length > ctrl.route.size) {
+						current.body = null;
+						current.buffer = null;
+						ctrl.close(1009, 'Message is too large');
+						return;
+					}
 					CONCAT[0] = current.body;
 					CONCAT[1] = current.data;
 					current.body = Buffer.concat(CONCAT);
@@ -280,6 +301,13 @@ Controller.prototype.ondata = function(data) {
 				current.final && ctrl.parseinflate();
 			} else {
 				if (current.body) {
+					// A fragmented message can't be bigger than the limit of the route
+					if (current.body.length + current.data.length > ctrl.route.size) {
+						current.body = null;
+						current.buffer = null;
+						ctrl.close(1009, 'Message is too large');
+						return;
+					}
 					CONCAT[0] = current.body;
 					CONCAT[1] = current.data;
 					current.body = Buffer.concat(CONCAT);
@@ -308,22 +336,22 @@ Controller.prototype.ondata = function(data) {
 		case 0x09:
 			// ping, response pong
 			ctrl.socket.write(getWebSocketFrame(0, 'PONG', 0x0A, false, ctrl.masking));
-			current.buffer = null;
 			current.inflatedata = null;
 			break;
 
 		case 0x0a:
 			// pong
 			ctrl.latency = Date.now() - ctrl.$ping;
-			current.buffer = null;
 			current.inflatedata = null;
 			break;
 	}
 
 	if (current.buffer) {
-		current.buffer = current.buffer.slice(current.length, current.buffer.length);
-		current.buffer.length && setImmediate(ctrl.ondata2);
+		current.buffer = current.buffer.length > current.length ? current.buffer.subarray(current.length) : null;
+		return current.buffer != null;
 	}
+
+	return false;
 };
 
 // MIT
@@ -336,15 +364,15 @@ Controller.prototype.parse = function() {
 
 	// Fixed a problem with parsing of long messages, the code bellow 0x80 still returns 0 when the message is longer
 	// if (!current.buffer || current.buffer.length <= 2 || ((current.buffer[0] & 0x80) >> 7) !== 1)
-	if (!current.buffer || current.buffer.length <= 2)
+	if (!current.buffer || current.buffer.length < 2)
 		return;
 
 	// WebSocket - Opcode
 	current.type = current.buffer[0] & 0x0f;
 
 	// Compression
-	// Type must be greater than 0
-	if (current.type)
+	// Only the first frame of a message contains the flag (not continuation and control frames)
+	if (current.type === 0x01 || current.type === 0x02)
 		current.compressed = (current.buffer[0] & 0x40) === 0x40;
 
 	// is final message?
@@ -357,9 +385,9 @@ Controller.prototype.parse = function() {
 	var length = getMessageLength(current.buffer, F.isLE);
 	// index for data
 
-	// Solving a problem with The value "-1" is invalid for option "size"
-	if (length <= 0)
-		return current.final;
+	// The header of the frame is not complete
+	if (length < 0)
+		return;
 
 	var index = current.buffer[1] & 0x7f;
 	index = ((index === 126) ? 4 : (index === 127 ? 10 : 2)) + (current.isMask ? 4 : 0);
@@ -381,37 +409,24 @@ Controller.prototype.parse = function() {
 	// Not Ping & Pong
 	if (current.type !== 0x09 && current.type !== 0x0A) {
 
-		// does frame contain mask?
-		if (current.isMask) {
-			current.mask = Buffer.alloc(4);
-			current.buffer.copy(current.mask, 0, index - 4, index);
-		}
-
 		if (current.compressed && ctrl.inflate) {
 
-			var buf = Buffer.alloc(length);
-			current.buffer.copy(buf, 0, index, mlength);
+			var buf = getFrameData(current.buffer, index, length, current.isMask);
 
-			// does frame contain mask?
-			if (current.isMask) {
-				for (var i = 0; i < length; i++)
-					buf[i] = buf[i] ^ current.mask[i % 4];
+			// Compressed fragments of a message can't be bigger than the limit of the route
+			ctrl.inflatesize = current.type === 0x00 ? (ctrl.inflatesize + length) : length;
+
+			if (ctrl.inflatesize > ctrl.route.size) {
+				ctrl.close(1009, 'Message is too large');
+				return;
 			}
 
 			// Does the buffer continue?
 			buf.$continue = current.final === false;
 			ctrl.inflatepending.push(buf);
 
-		} else {
-
-			current.data = Buffer.alloc(length);
-			current.buffer.copy(current.data, 0, index, mlength);
-
-			if (current.isMask) {
-				for (var i = 0; i < length; i++)
-					current.data[i] = current.data[i] ^ current.mask[i % 4];
-			}
-		}
+		} else
+			current.data = getFrameData(current.buffer, index, length, current.isMask);
 	}
 
 	return true;
@@ -447,7 +462,7 @@ Controller.prototype.decode = function() {
 
 				let tmp = data.parseJSON(true);
 
-				if (REG_EMPTYBUFFER_TEST.test(tmp))
+				if (typeof(tmp) === 'string' && REG_EMPTYBUFFER_TEST.test(tmp))
 					tmp = tmp.replace(REG_EMPTYBUFFER, '');
 
 				if (tmp !== undefined && ctrl.parent.$events.message)
@@ -510,8 +525,9 @@ Controller.prototype.parseinflate = function() {
 			ctrl.inflatechunks = null;
 			ctrl.inflatelock = false;
 
-			if (data.length > ctrl.route.size) {
-				ctrl.close(1009, 'Frame is too large');
+			if ((data.length + (ctrl.current.body ? ctrl.current.body.length : 0)) > ctrl.route.size) {
+				ctrl.current.body = null;
+				ctrl.close(1009, 'Message is too large');
 				return;
 			}
 
@@ -944,6 +960,8 @@ function prepare(ctrl) {
 	if (compress) {
 		ctrl.inflatepending = [];
 		ctrl.inflatelock = false;
+		ctrl.inflatesize = 0;
+		ctrl.inflatemax = ctrl.route.size;
 		ctrl.inflate = F.Zlib.createInflateRaw(SOCKET_COMPRESS_OPTIONS);
 		ctrl.inflate.$controller = ctrl;
 		ctrl.inflate.on('error', function() {
@@ -999,8 +1017,21 @@ function upgradecontinue(ctrl, websocket) {
 function inflate(data) {
 	var ctrl = this.$controller;
 	if (ctrl && ctrl.inflatechunks) {
-		ctrl.inflatechunks.push(data);
+
 		ctrl.inflatechunkslength += data.length;
+
+		// The size is checked continuously, a small compressed frame can contain a lot of data
+		if (ctrl.inflatemax && (ctrl.inflatechunkslength + (ctrl.current.body ? ctrl.current.body.length : 0)) > ctrl.inflatemax) {
+			ctrl.inflatechunks = null;
+			ctrl.inflatepending.length = 0;
+			ctrl.current.body = null;
+			this.removeAllListeners('data');
+			this.destroy();
+			ctrl.close(1009, 'Message is too large');
+			return;
+		}
+
+		ctrl.inflatechunks.push(data);
 	}
 }
 
@@ -1119,42 +1150,86 @@ function getWebSocketFrameLengthBytes(length) {
 	return lengthBuffer;
 }
 
-// MIT
-// Written by Jozef Gula
-// Optimized by Peter Sirka
-function getMessageLength(data, isLE) {
+// Copies data of the frame and removes the mask
+function getFrameData(buffer, index, length, masked) {
 
-	var length = data[1] & 0x7f;
+	var data;
 
-	if (length === 126) {
-		if (data.length < 4)
-			return -1;
-		CACHE_GML1[0] = data[3];
-		CACHE_GML1[1] = data[2];
-		return converBytesToInt64(CACHE_GML1, 0, isLE);
+	if (!masked) {
+		data = Buffer.allocUnsafe(length);
+		buffer.copy(data, 0, index, index + length);
+		return data;
 	}
 
-	if (length === 127) {
-		if (data.Length < 10)
-			return -1;
-		CACHE_GML2[0] = data[9];
-		CACHE_GML2[1] = data[8];
-		CACHE_GML2[2] = data[7];
-		CACHE_GML2[3] = data[6];
-		CACHE_GML2[4] = data[5];
-		CACHE_GML2[5] = data[4];
-		CACHE_GML2[6] = data[3];
-		CACHE_GML2[7] = data[2];
-		return converBytesToInt64(CACHE_GML2, 0, isLE);
+	var m = index - 4;
+	var i = 0;
+
+	if (length < 128) {
+
+		// Small frames: byte by byte
+		data = Buffer.allocUnsafe(length);
+
+		var a = buffer[m];
+		var b = buffer[m + 1];
+		var c = buffer[m + 2];
+		var d = buffer[m + 3];
+		var end = length - (length & 3);
+		var j = index;
+
+		for (; i < end; i += 4, j += 4) {
+			data[i] = buffer[j] ^ a;
+			data[i + 1] = buffer[j + 1] ^ b;
+			data[i + 2] = buffer[j + 2] ^ c;
+			data[i + 3] = buffer[j + 3] ^ d;
+		}
+
+		for (; i < length; i++, j++)
+			data[i] = buffer[j] ^ buffer[m + (i & 3)];
+
+		return data;
 	}
 
-	return length;
+	// Bigger frames: 4 bytes at once (the buffer must be aligned, therefore it's not allocated from the pool)
+	data = Buffer.allocUnsafeSlow(length);
+	buffer.copy(data, 0, index, index + length);
+
+	var words = new Uint32Array(data.buffer, data.byteOffset, length >> 2);
+	var mask = F.isLE ? buffer.readUInt32LE(m) : buffer.readUInt32BE(m);
+	var count = words.length;
+
+	for (; i < count; i++)
+		words[i] ^= mask;
+
+	for (i = count << 2; i < length; i++)
+		data[i] ^= buffer[m + (i & 3)];
+
+	return data;
 }
 
 // MIT
 // Written by Jozef Gula
-function converBytesToInt64(data, startIndex, isLE) {
-	return isLE ? (data[startIndex] | (data[startIndex + 1] << 0x08) | (data[startIndex + 2] << 0x10) | (data[startIndex + 3] << 0x18) | (data[startIndex + 4] << 0x20) | (data[startIndex + 5] << 0x28) | (data[startIndex + 6] << 0x30) | (data[startIndex + 7] << 0x38)) : ((data[startIndex + 7] << 0x20) | (data[startIndex + 6] << 0x28) | (data[startIndex + 5] << 0x30) | (data[startIndex + 4] << 0x38) | (data[startIndex + 3]) | (data[startIndex + 2] << 0x08) | (data[startIndex + 1] << 0x10) | (data[startIndex] << 0x18));
+// Optimized by Peter Sirka
+function getMessageLength(data) {
+
+	var length = data[1] & 0x7f;
+
+	// -1: the header is not complete
+	if (length === 126)
+		return data.length < 4 ? -1 : ((data[2] << 8) | data[3]);
+
+	if (length === 127) {
+
+		if (data.length < 10)
+			return -1;
+
+		// Frames bigger than 4 GB are not supported
+		if (data[2] || data[3] || data[4] || data[5])
+			return Infinity;
+
+		return data.readUInt32BE(6);
+	}
+
+	return length;
 }
 
 exports.ping = function() {
@@ -1358,6 +1433,8 @@ WebSocketClient.prototype.connectforce = function(self, url, protocol, origin) {
 		if (compress) {
 			self.inflatepending = [];
 			self.inflatelock = false;
+			self.inflatesize = 0;
+			self.inflatemax = self.options.size;
 			self.inflate = F.Zlib.createInflateRaw(SOCKET_COMPRESS_OPTIONS);
 			self.inflate.$controller = self;
 			self.inflate.on('error', F.error());
@@ -1406,8 +1483,18 @@ WebSocketClient.prototype.ondata = function(data) {
 			current.buffer = data;
 	}
 
-	if (!self.parse())
-		return;
+	// All complete frames are processed at once
+	while (self.ondataframe());
+};
+
+// Processes one frame from the buffer, it returns "true" when the buffer contains next data
+WebSocketClient.prototype.ondataframe = function() {
+
+	var self = this;
+	var current = self.current;
+
+	if (self.isclosed || !current || !self.parse())
+		return false;
 
 	if (!current.final && current.type !== 0x00)
 		current.type2 = current.type;
@@ -1421,6 +1508,13 @@ WebSocketClient.prototype.ondata = function(data) {
 				current.final && self.parseinflate();
 			} else {
 				if (current.body) {
+					// A fragmented message can't be bigger than "options.size"
+					if (self.options.size && (current.body.length + current.data.length) > self.options.size) {
+						current.body = null;
+						current.buffer = null;
+						self.close(1009, 'Message is too large');
+						return;
+					}
 					CONCAT[0] = current.body;
 					CONCAT[1] = current.data;
 					current.body = Buffer.concat(CONCAT);
@@ -1438,6 +1532,13 @@ WebSocketClient.prototype.ondata = function(data) {
 				current.final && self.parseinflate();
 			} else {
 				if (current.body) {
+					// A fragmented message can't be bigger than "options.size"
+					if (self.options.size && (current.body.length + current.data.length) > self.options.size) {
+						current.body = null;
+						current.buffer = null;
+						self.close(1009, 'Message is too large');
+						return;
+					}
 					CONCAT[0] = current.body;
 					CONCAT[1] = current.data;
 					current.body = Buffer.concat(CONCAT);
@@ -1461,7 +1562,6 @@ WebSocketClient.prototype.ondata = function(data) {
 		case 0x09:
 			// ping, response pong
 			self.socket.write(getWebSocketFrame(0, 'PONG', 0x0A, false, self.options.masking));
-			current.buffer = null;
 			current.inflatedata = null;
 			break;
 
@@ -1470,16 +1570,16 @@ WebSocketClient.prototype.ondata = function(data) {
 			self.timeout && clearTimeout(self.timeout);
 			self.timeout = null;
 			self.latency = Date.now() - self.$ping;
-			current.buffer = null;
 			current.inflatedata = null;
 			break;
 	}
 
 	if (current.buffer) {
-		current.buffer = current.buffer.slice(current.length, current.buffer.length);
-		current.buffer.length && setImmediate(self.ondata2);
+		current.buffer = current.buffer.length > current.length ? current.buffer.subarray(current.length) : null;
+		return current.buffer != null && !self.closed;
 	}
 
+	return false;
 };
 
 // MIT
@@ -1492,12 +1592,15 @@ WebSocketClient.prototype.parse = function() {
 
 	// Fixed a problem with parsing of long messages, the code bellow 0x80 still returns 0 when the message is longer
 	// if (!current.buffer || current.buffer.length <= 2 || ((current.buffer[0] & 0x80) >> 7) !== 1)
-	if (!current.buffer || current.buffer.length <= 2)
+	if (!current.buffer || current.buffer.length < 2)
 		return;
 
 	// WebSocket - Opcode
 	current.type = current.buffer[0] & 0x0f;
-	current.compressed = (current.buffer[0] & 0x40) === 0x40;
+
+	// Only the first frame of a message contains the flag (not continuation and control frames)
+	if (current.type === 0x01 || current.type === 0x02)
+		current.compressed = (current.buffer[0] & 0x40) === 0x40;
 
 	// is final message?
 	current.final = ((current.buffer[0] & 0x80) >> 7) === 0x01;
@@ -1509,9 +1612,9 @@ WebSocketClient.prototype.parse = function() {
 	var length = getMessageLength(current.buffer, F.isLE);
 	// index for data
 
-	// Solving a problem with The value "-1" is invalid for option "size"
-	if (length <= 0)
-		return current.final;
+	// The header of the frame is not complete
+	if (length < 0)
+		return;
 
 	var index = current.buffer[1] & 0x7f;
 	index = ((index === 126) ? 4 : (index === 127 ? 10 : 2)) + (current.isMask ? 4 : 0);
@@ -1519,7 +1622,7 @@ WebSocketClient.prototype.parse = function() {
 	// total message length (data + header)
 	var mlength = index + length;
 
-	if (self.options.length && mlength > self.options.length) {
+	if (mlength === Infinity || (self.options.length && mlength > self.options.length)) {
 		self.close('Frame is too large', 1009);
 		return;
 	}
@@ -1533,29 +1636,25 @@ WebSocketClient.prototype.parse = function() {
 	// Not Ping & Pong
 	if (current.type !== 0x09 && current.type !== 0x0A) {
 
-		// does frame contain mask?
-		if (current.isMask) {
-			current.mask = Buffer.alloc(4);
-			current.buffer.copy(current.mask, 0, index - 4, index);
-		}
-
 		if (current.compressed && self.inflate) {
 
-			var buf = Buffer.alloc(length);
-			current.buffer.copy(buf, 0, index, mlength);
+			var buf = getFrameData(current.buffer, index, length, current.isMask);
 
-			// does frame contain mask?
-			if (current.isMask) {
-				for (var i = 0; i < length; i++)
-					buf[i] = buf[i] ^ current.mask[i % 4];
+			// Compressed fragments of a message can't be bigger than "options.size"
+			self.inflatesize = current.type === 0x00 ? (self.inflatesize + length) : length;
+
+			if (self.options.size && self.inflatesize > self.options.size) {
+				self.close(1009, 'Message is too large');
+				return;
 			}
 
 			// Does the buffer continue?
 			buf.$continue = current.final === false;
 			self.inflatepending.push(buf);
 		} else {
-			current.data = Buffer.alloc(length);
-			current.buffer.copy(current.data, 0, index, mlength);
+			// The mask is not removed here, "readbody()" removes it
+			current.mask = current.isMask ? Buffer.from(current.buffer.subarray(index - 4, index)) : null;
+			current.data = getFrameData(current.buffer, index, length, false);
 		}
 	}
 
@@ -1651,8 +1750,9 @@ WebSocketClient.prototype.parseinflate = function() {
 			self.inflatechunks = null;
 			self.inflatelock = false;
 
-			if (self.options.size && data.length > self.options.size) {
-				self.close(1009, 'Frame is too large');
+			if (self.options.size && (data.length + (self.current.body ? self.current.body.length : 0)) > self.options.size) {
+				self.current.body = null;
+				self.close(1009, 'Message is too large');
 				return;
 			}
 
@@ -1974,8 +2074,21 @@ function wsclient_closeforce(client) {
 function inflate(data) {
 	var ctrl = this.$controller;
 	if (ctrl && ctrl.inflatechunks) {
-		ctrl.inflatechunks.push(data);
+
 		ctrl.inflatechunkslength += data.length;
+
+		// The size is checked continuously, a small compressed frame can contain a lot of data
+		if (ctrl.inflatemax && (ctrl.inflatechunkslength + (ctrl.current.body ? ctrl.current.body.length : 0)) > ctrl.inflatemax) {
+			ctrl.inflatechunks = null;
+			ctrl.inflatepending.length = 0;
+			ctrl.current.body = null;
+			this.removeAllListeners('data');
+			this.destroy();
+			ctrl.close(1009, 'Message is too large');
+			return;
+		}
+
+		ctrl.inflatechunks.push(data);
 	}
 }
 

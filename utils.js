@@ -72,6 +72,7 @@ const REG_TIME = /am|pm/i;
 const REG_XMLKEY = /\[|\]|:|\.|_/g;
 const REG_HEADERPARSER = /(name|filename)=".*?"|content-type:\s[a-z0-9-./+]+/ig;
 const HEADEREND = Buffer.from('\r\n\r\n', 'ascii');
+const MULTIPART_MAXHEADER = 16384; // max. size of a header of a multipart part (bytes)
 const JSCHEMAS_NULLABLE = { json: 1, ip: 1, base64: 1, guid: 1, datauri: 1, datauri2: 2, uid: 1, string2: 1 };
 
 const ARR_UA_OS = ['android', 'windows', 'ios', 'iphone', 'ubuntu', 'fedora', 'linux', 'mac os'];
@@ -2815,9 +2816,48 @@ SP.parseXML = function(replace) {
 
 SP.parseJSON = function(date) {
 	try {
-		return JSON.parse(this, date ? jsonparser : undefined);
+
+		var value = JSON.parse(this);
+
+		// Dates are converted additionally and only when the JSON can contain a date (the value ends with "Z"),
+		// it's much faster than "JSON.parse()" with a reviver
+		if (date && (this.includes('Z"') || this.includes('\\u005'))) {
+			if (typeof(value) === 'string')
+				return value.isJSONDate() ? new Date(value) : value;
+			value && typeof(value) === 'object' && jsonparserdates(value);
+		}
+
+		return value;
+
 	} catch {}
 };
+
+// Converts JSON dates in the object to Date objects
+function jsonparserdates(obj) {
+
+	var val;
+
+	if (obj instanceof Array) {
+		for (var i = 0; i < obj.length; i++) {
+			val = obj[i];
+			if (typeof(val) === 'string') {
+				if (val.isJSONDate())
+					obj[i] = new Date(val);
+			} else if (val && typeof(val) === 'object')
+				jsonparserdates(val);
+		}
+		return;
+	}
+
+	for (var key in obj) {
+		val = obj[key];
+		if (typeof(val) === 'string') {
+			if (val.isJSONDate())
+				obj[key] = new Date(val);
+		} else if (val && typeof(val) === 'object')
+			jsonparserdates(val);
+	}
+}
 
 function parseQueryArgumentsDecode(val) {
 	try {
@@ -5505,6 +5545,11 @@ function MultipartParser(multipart, stream, callback) {
 		self.size += chunk.length;
 
 		if (self.buffer) {
+
+			// A file: the chunk isn't copied when the delimiter isn't divided between the kept end of the previous chunk and this chunk
+			if (self.step === 3 && !self.current.fileheader && chunk.length > self.buffer.length && self.parse_filetail(chunk))
+				return;
+
 			CONCAT[0] = self.buffer;
 			CONCAT[1] = chunk;
 			self.buffer = Buffer.concat(CONCAT);
@@ -5583,18 +5628,38 @@ MultipartParser.prototype.parse_meta = function(type) {
 
 	var self = this;
 
-	var fromindex = type === 1 ? (self.buffer.length - self.header.length) : 0;
-	if (fromindex < 0)
-		fromindex = 0;
+	// type 2: the buffer begins with the boundary
+	var index = type === 2 ? 0 : self.buffer.indexOf(self.header);
+	if (index === -1) {
 
-	var index = type === 2 ? 0 : self.buffer.indexOf(self.header, fromindex);
-	if (index === -1)
+		// The boundary isn't in the buffer. Only the end of the buffer is kept, because the boundary can be divided
+		// into several chunks. The removed data are counted, so a stream without a boundary can't grow endlessly.
+		let drop = self.buffer.length - (self.length - 1);
+		if (drop > 0) {
+			self.sizes.total += drop;
+			if (self.limits.total && self.sizes.total > self.limits.total) {
+				self.kill('6: Stream is too large');
+				return;
+			}
+			self.buffer = self.buffer.subarray(drop);
+		}
+
 		return;
+	}
+
+	// Two bytes after the boundary are needed: "\r\n" (a next part) or "--" (the end)
+	var end = index + self.length;
+	if (self.buffer.length < end + 2) {
+		if (index)
+			self.buffer = self.buffer.subarray(index);
+		return;
+	}
 
 	// Is end?
-	if (self.buffer[index + self.length - 1] === 45) {
+	if (self.buffer[end] === 45 && self.buffer[end + 1] === 45) {
 		self.current.stream && self.current.stream.end();
 		self.current.stream = null;
+		self.buffer = null;
 		return;
 	}
 
@@ -5604,7 +5669,7 @@ MultipartParser.prototype.parse_meta = function(type) {
 		return;
 	}
 
-	self.buffer = self.buffer.slice(self.length + 2);
+	self.buffer = self.buffer.subarray(end + 2);
 	self.step = 1;
 	self.parse();
 
@@ -5641,8 +5706,12 @@ MultipartParser.prototype.parse_head = function() {
 	var self = this;
 	var index = self.buffer.indexOf(HEADEREND);
 
-	if (index === -1)
+	if (index === -1) {
+		// A header of a part without its end can't grow endlessly
+		if (self.buffer.length > MULTIPART_MAXHEADER)
+			self.kill('2: Invalid part header');
 		return;
+	}
 
 	var header = self.buffer.slice(0, index).toString('utf8');
 	var m = header.match(REG_HEADERPARSER);
@@ -5781,7 +5850,7 @@ MultipartParser.prototype.parse_head = function() {
 		self.current.stream = F.Fs.createWriteStream(self.current.path);
 		var file = { path: self.current.path, name: self.current.name, filename: self.current.filename, size: 0, type: self.current.type, width: 0, height: 0 };
 		self.current.file = file;
-		self.current.fileheader = Buffer.alloc(0);
+		self.current.fileheader = true; // the type of the file must be checked
 		self.current.stream.$mpfile = file;
 		self.current.stream.$mpinstance = self;
 		self.current.stream.on('close', multipartfileready);
@@ -5849,15 +5918,13 @@ MultipartParser.prototype.parse_file = function() {
 	var self = this;
 	var index = self.buffer.indexOf(self.header);
 
-	if (self.current.fileheader) {
-		self.current.fileheader = Buffer.concat([self.current.fileheader, self.buffer.length > 100 ? self.buffer.slice(0, 100) : self.buffer]);
-		if (self.current.fileheader.length > 60) {
-			if (self.parse_meta_check())
-				return;
-		}
-	}
-
 	if (index !== -1) {
+
+		// The file data end with "\r\n--" before the boundary
+		if (index < 4) {
+			self.kill('2: Invalid part header');
+			return;
+		}
 
 		self.current.size += index - 4;
 		self.current.file.size += index - 4;
@@ -5891,25 +5958,70 @@ MultipartParser.prototype.parse_file = function() {
 
 	} else {
 
-		let length = self.buffer.length;
-		self.current.size += length;
-		self.current.file.size += length;
-		self.sizes.total += length;
-		self.sizes.files += length;
-
-		if (self.limits.files && self.sizes.files > self.limits.files) {
-			self.kill('4: File body is too large');
+		// The end of the buffer is kept, because the delimiter "\r\n--boundary" can be divided into several chunks
+		let length = self.buffer.length - (self.length + 3);
+		if (length <= 0)
 			return;
+
+		// The type of the file is checked according to the beginning of the file
+		if (self.current.fileheader) {
+			if (length < 100)
+				return;
+			if (self.parse_meta_check())
+				return;
 		}
 
-		if (self.limits.total && self.sizes.total > self.limits.total) {
-			self.kill('6: Stream is too large');
-			return;
-		}
-
-		self.current.stream.write(self.buffer);
-		self.buffer = null;
+		if (self.parse_filewrite(self.buffer.subarray(0, length)))
+			self.buffer = self.buffer.subarray(length);
 	}
+};
+
+// Writes a part of the file, it returns "false" when the limits are exceeded
+MultipartParser.prototype.parse_filewrite = function(data) {
+
+	var self = this;
+	var length = data.length;
+
+	self.current.size += length;
+	self.current.file.size += length;
+	self.sizes.total += length;
+	self.sizes.files += length;
+
+	if (self.limits.files && self.sizes.files > self.limits.files) {
+		self.kill('4: File body is too large');
+		return false;
+	}
+
+	if (self.limits.total && self.sizes.total > self.limits.total) {
+		self.kill('6: Stream is too large');
+		return false;
+	}
+
+	self.current.stream.write(data);
+	return true;
+};
+
+// The buffer contains the kept end of the previous chunk (max. "\r\n--boundary" without the last byte).
+// It returns "true" when the new chunk has been processed without copying it.
+MultipartParser.prototype.parse_filetail = function(chunk) {
+
+	var self = this;
+	var tail = self.buffer;
+
+	// The delimiter begins in the kept end, or the boundary is at the beginning of the chunk: the slower way with copying
+	CONCAT[0] = tail;
+	CONCAT[1] = chunk.subarray(0, self.length + 3);
+
+	if (Buffer.concat(CONCAT).indexOf(self.header) !== -1)
+		return false;
+
+	// The kept end is a part of the file
+	if (self.parse_filewrite(tail)) {
+		self.buffer = chunk;
+		self.parse_file();
+	}
+
+	return true;
 };
 
 MultipartParser.prototype.parse_data = function() {
@@ -5933,7 +6045,7 @@ MultipartParser.prototype.parse_data = function() {
 			return;
 		}
 
-		var val = self.buffer.slice(0, index - 4).toString('utf8');
+		var val = index < 4 ? '' : self.buffer.slice(0, index - 4).toString('utf8');
 
 		if (REG_EMPTYBUFFER_TEST.test(val))
 			val = val.replace(REG_EMPTYBUFFER, '');
@@ -5998,8 +6110,12 @@ MultipartParser.prototype.parse_skip = function() {
 		self.step = 0;
 		self.parse(2);
 	} else {
-		self.current.size += self.buffer.length;
-		self.buffer = null;
+		// The end of the buffer is kept, because the boundary can be divided into several chunks
+		let drop = self.buffer.length - (self.length - 1);
+		if (drop > 0) {
+			self.current.size += drop;
+			self.buffer = self.buffer.subarray(drop);
+		}
 	}
 };
 

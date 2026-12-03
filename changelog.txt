@@ -2,6 +2,16 @@
 0.0.21
 ========================
 
+- improved performance of parsing of WebSocket messages (3-7x for small messages, 2x for big masked messages): all frames from a chunk are processed at once, a faster removing of the mask and fewer allocations
+- improved performance of `String.parseJSON(true)`, dates are converted without a reviver and only when the JSON can contain a date
+- fixed parsing of WebSocket frames: an empty frame delivered the previous message again and following frames were lost, a ping/pong dropped following frames from the same chunk, a header of a frame divided between chunks, a ping between fragments of a compressed message
+- fixed an exception in WebSocket JSON messages with an array containing `%00`
+- fixed decompression of WebSocket messages (`permessage-deflate`): the size of decompressed data is checked continuously, a small compressed frame can't allocate hundreds of MB before the limit is applied
+- fixed the size limit of fragmented WebSocket messages: the size of the whole message is checked (the limit of the route, or `options.size` in `WEBSOCKETCLIENT`), a bigger message is closed with `1009`
+- fixed processing of WebSocket data received after the connection has been closed by the server
+- fixed unlimited buffering in the multipart parser: a body without the boundary or a part header without its end was kept in the memory regardless of the size limit of the route
+- fixed parsing of multipart data when the boundary was divided between two chunks (at the beginning of the body or after a file)
+- improved the multipart parser, the beginning of a file is not copied to an additional buffer and chunks of a file are written without copying
 - fixed a path traversal in static files: a request such as `/%../file.mjs` returned a file outside of the `public` directory (only files whose extension was allowed after removing its first char, e.g. `.mjs`, `.scss`, `.xhtml`); a file with `..` or `\` in its path is refused with `404` now
 - improved the one-way runtime script (`runtime.js`), an empty file is kept and it's evaluated after its content is written
 - added the commands `start [port]` and `stop` to the `total5` binary:
