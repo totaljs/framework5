@@ -56,6 +56,8 @@ FUNC.help = function() {
 	console.log('mcp <url_to_proxy?id=project>         : it opens MCP editing of the current directory with the Total.js MCP proxy');
 	console.log('proxy <server_endpoint> <local_port>  : it connects a local port to a remote Total.js proxy server');
 	console.log('test <name1> <name2> <...>            : it runs the tests from the current directory or from its "tests" directory (all scripts if no name is given)');
+	console.log('start <port>                          : it starts the app from the current directory in the background: "node index.js <port> > logs/debug.log" (the port is optional)');
+	console.log('stop                                  : it stops the app from the current directory by removing its "index.pid" file');
 	console.log('8000                                  : it starts a web server on port "8000" for the current directory');
 	done();
 };
@@ -258,6 +260,106 @@ FUNC.server = function(port) {
 
 FUNC.proxy = function(endpoint, port) {
 	PROXYCLIENT(endpoint, port);
+};
+
+// Reads PID from the "index.pid" file, it returns 0 when the process doesn't run
+function runningpid(filename) {
+
+	var pid = 0;
+
+	try {
+		pid = +F.Fs.readFileSync(filename, 'utf8').trim();
+	} catch (e) {
+		return 0;
+	}
+
+	if (!pid)
+		return 0;
+
+	try {
+		// The signal "0" only tests the existence of the process
+		process.kill(pid, 0);
+		return pid;
+	} catch (e) {
+		// EPERM: the process exists, but it belongs to another user
+		return e.code === 'EPERM' ? pid : 0;
+	}
+}
+
+// Starts the app from the current directory on the background: node index.js [port] > logs/debug.log &
+FUNC.start = function(port) {
+
+	var filename = PATH.join(DIR, 'index.js');
+
+	if (!F.Fs.existsSync(filename)) {
+		done('the file "index.js" not found in the current directory');
+		process.exitCode = 1;
+		return;
+	}
+
+	if (port != null && !(/^\d+$/).test(port + '')) {
+		done('invalid port "' + port + '"');
+		process.exitCode = 1;
+		return;
+	}
+
+	var pid = runningpid(PATH.join(DIR, 'index.pid'));
+	if (pid) {
+		done('the app is already running (PID: ' + pid + '), stop it with the "stop" command');
+		process.exitCode = 1;
+		return;
+	}
+
+	var logs = PATH.join(DIR, 'logs');
+	var log = PATH.join(logs, 'debug.log');
+
+	F.Fs.mkdirSync(logs, { recursive: true });
+
+	// The output (stdout + stderr) is written to the log, the file is truncated as with ">"
+	var output = F.Fs.openSync(log, 'w');
+	var args = ['index.js'];
+
+	port != null && args.push(port + '');
+
+	var child = F.Child.spawn(process.execPath, args, { cwd: DIR, detached: true, stdio: ['ignore', output, output] });
+
+	child.on('error', function(err) {
+		done(err);
+		process.exitCode = 1;
+	});
+
+	child.on('spawn', function() {
+		// The app continues without this process
+		child.unref();
+		F.Fs.closeSync(output);
+		console.log('Command   : node ' + args.join(' '));
+		console.log('PID       : ' + child.pid);
+		console.log('Output    : ' + log);
+		done();
+	});
+};
+
+// Stops the app started from the current directory: the app ends when its "index.pid" file is removed
+FUNC.stop = function() {
+
+	var filename = PATH.join(DIR, 'index.pid');
+
+	if (!F.Fs.existsSync(filename)) {
+		done('the file "index.pid" not found, the app is not running in the current directory');
+		process.exitCode = 1;
+		return;
+	}
+
+	try {
+		F.Fs.unlinkSync(filename);
+	} catch (e) {
+		done(e);
+		process.exitCode = 1;
+		return;
+	}
+
+	console.log('The file "index.pid" has been removed, the app ends within a few seconds.');
+	done();
 };
 
 FUNC.edit = function(url) {

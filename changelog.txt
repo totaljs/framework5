@@ -2,6 +2,9 @@
 0.0.21
 ========================
 
+- added the commands `start [port]` and `stop` to the `total5` binary:
+	- `total5 start 8000` starts the app from the current directory in the background, it works like `node index.js 8000 > logs/debug.log &` (the port is optional)
+	- `total5 stop` stops the app by removing its `index.pid` file
 - added the MCP tool `App_docs`, it returns the Total.js 5 cookbook from GitHub (`https://raw.githubusercontent.com/totaljs/skills/main/COOKBOOK.md`)
 	- without arguments it returns the list of sections, `section` (a number or a part of the name) returns the text of the section and `search` returns the matching lines
 	- the downloaded version is cached in the memory and verified on GitHub (`ETag`) every 5 minutes, the cached version is used when GitHub is not available
