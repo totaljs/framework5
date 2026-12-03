@@ -2,6 +2,8 @@
 0.0.21
 ========================
 
+- fixed parsing of NoSQL documents: documents are parsed via `JSON.parse()` instead of evaluating them as a code, a stored string with a quote before an ISO date (e.g. `x"2024-01-01T00:00:00Z`) made the whole table unreadable (also `files.log` in FileStorage)
+- improved performance of reading of NoSQL documents (4-5x faster parsing of documents which haven't been read yet)
 - improved performance of parsing of WebSocket messages (3-7x for small messages, 2x for big masked messages): all frames from a chunk are processed at once, a faster removing of the mask and fewer allocations
 - improved performance of `String.parseJSON(true)`, dates are converted without a reviver and only when the JSON can contain a date
 - fixed parsing of WebSocket frames: an empty frame delivered the previous message again and following frames were lost, a ping/pong dropped following frames from the same chunk, a header of a frame divided between chunks, a ping between fragments of a compressed message

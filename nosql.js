@@ -16,7 +16,47 @@ const JSONBUFFER = 40;
 const JSONBOOL = '":true ';
 const NEWLINE = '\n';
 const REG_BOOL = /":true/g; // for updates of boolean types
-const REG_DATE = /"\d{4}-\d{2}-\d{2}T[0-9.:]+Z"/g;
+const REG_DATE = /^\d{4}-\d{2}-\d{2}T[0-9.:]+Z$/;
+
+// Parses documents divided by a comma, documents are parsed as JSON (they aren't evaluated as a code)
+function parsedocs(docs) {
+	var arr = JSON.parse('[' + docs + ']');
+	// Dates are converted only when the documents can contain a date (the value ends with "Z")
+	docs.includes('Z"') && parsedates(arr);
+	return arr;
+}
+
+function isdate(val) {
+	var length = val.length;
+	return length > 19 && val.charCodeAt(length - 1) === 90 && val.charCodeAt(10) === 84 && val.charCodeAt(4) === 45 && val.charCodeAt(7) === 45 && REG_DATE.test(val);
+}
+
+// Converts JSON dates to Date objects
+function parsedates(obj) {
+
+	var val;
+
+	if (obj instanceof Array) {
+		for (var i = 0; i < obj.length; i++) {
+			val = obj[i];
+			if (typeof(val) === 'string') {
+				if (isdate(val))
+					obj[i] = new Date(val);
+			} else if (val && typeof(val) === 'object')
+				parsedates(val);
+		}
+		return;
+	}
+
+	for (var key in obj) {
+		val = obj[key];
+		if (typeof(val) === 'string') {
+			if (isdate(val))
+				obj[key] = new Date(val);
+		} else if (val && typeof(val) === 'object')
+			parsedates(val);
+	}
+}
 
 function NoSQL(filename) {
 	var t = this;
@@ -349,7 +389,7 @@ NoSQL.prototype.$update = function() {
 
 	fs.ondocuments = function() {
 		try {
-			var docs = (new Function('return [' + fs.docs.replace(REG_DATE, 'new Date($&)') + ']'))();
+			var docs = parsedocs(fs.docs);
 			filters.compare2(docs, update, updateflush);
 		} catch (e) {
 			F.error('TextDB("' + self.filename + '").update()', e);
@@ -410,7 +450,7 @@ NoSQL.prototype.$reader = function(items, reader) {
 
 		try {
 
-			var docs = (new Function('return [' + fs.docs.replace(REG_DATE, 'new Date($&)') + ']'))();
+			var docs = parsedocs(fs.docs);
 
 			if (memory) {
 				for (var i = 0; i < docs.length; i++)
@@ -468,7 +508,7 @@ NoSQL.prototype.$reader2 = function() {
 
 	fs.ondocuments = function() {
 		try {
-			var data = (new Function('return [' + fs.docs.replace(REG_DATE, 'new Date($&)') + ']'))();
+			var data = parsedocs(fs.docs);
 			data.reverse();
 			return filters.compare(data);
 		} catch (e) {
@@ -514,7 +554,7 @@ NoSQL.prototype.$streamer = function() {
 
 	fs.ondocuments = function() {
 		try {
-			var docs = (new Function('return [' + fs.docs.replace(REG_DATE, 'new Date($&)') + ']'))();
+			var docs = parsedocs(fs.docs);
 			for (var j = 0; j < docs.length; j++) {
 				var json = docs[j];
 				count++;
@@ -580,7 +620,7 @@ NoSQL.prototype.$remove = function() {
 
 	fs.ondocuments = function() {
 		try {
-			var docs = (new Function('return [' + fs.docs.replace(REG_DATE, 'new Date($&)') + ']'))();
+			var docs = parsedocs(fs.docs);
 			filters.compare2(docs, remove, removeflush);
 		} catch (e) {
 			F.error('TextDB("' + self.filename + '").read()', e);
