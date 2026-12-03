@@ -1297,7 +1297,27 @@ function authorize(ctrl) {
 		execute(ctrl);
 }
 
+// Verifies the CSRF token (only once per request), it responds with 403 when the token is not valid
+function csrf(ctrl) {
+
+	if (ctrl.$csrf)
+		return true;
+
+	if (F.def.onCSRFcheck(ctrl)) {
+		ctrl.$csrf = true;
+		return true;
+	}
+
+	ctrl.fallback(403);
+	return false;
+}
+
 function execute(ctrl, skipmiddleware) {
+
+	// CSRF protection: the "@csrf" flag
+	// (API endpoints share one route, therefore they are verified individually)
+	if (ctrl.route.flags.csrf && !ctrl.route.api && !skipmiddleware && !csrf(ctrl))
+		return;
 
 	if (ctrl.route.timeout)
 		ctrl.timeout = ctrl.route.timeout;
@@ -1337,6 +1357,10 @@ function execute(ctrl, skipmiddleware) {
 						ctrl.fallback(401);
 						return;
 					}
+
+					// CSRF protection of the API endpoint
+					if (endpoint.csrf && !csrf(ctrl))
+						return;
 
 					let params = {};
 					if (endpoint.params) {

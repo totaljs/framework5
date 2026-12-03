@@ -442,6 +442,13 @@ function unlink(arr, callback) {
 			}
 			return is;
 		}
+
+		// The token can't be verified without the secret, the warning is printed only once
+		if (!F.temporary.csrfwarning) {
+			F.temporary.csrfwarning = true;
+			F.error('CSRF protection is disabled because "secret_csrf" is not defined in the config', 'CSRF', ctrl.url);
+		}
+
 		return true;
 	};
 

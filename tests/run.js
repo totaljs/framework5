@@ -40,6 +40,8 @@ tests.push('common/multipart-limits.js');
 tests.push('common/websocket-limits.js');
 tests.push('common/websocket-frames.js');
 tests.push('common/nosql-dates.js');
+tests.push('common/cors.js');
+tests.push('common/csrf.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');

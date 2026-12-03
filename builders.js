@@ -1342,7 +1342,7 @@ exports.newaction = function(name, obj) {
 	if (obj.route) {
 		if (obj.route.indexOf('-->') === -1)
 			obj.route = obj.route + '  ' + (obj.input ? '+' : '-') + obj.$url + ' --> ' + name;
-		obj.route = F.route(obj.route + (obj.encrypt ? ' @encrypt' : ''));
+		obj.route = F.route(obj.route + (obj.encrypt ? ' @encrypt' : '') + (obj.csrf ? ' @csrf' : ''));
 	}
 
 	if (obj.permissions && typeof(obj.permissions) === 'string')
@@ -1543,6 +1543,16 @@ ActionCaller.prototype.exec = function() {
 	if (action.sa || action.su) {
 		if (!$.user || (!$.user.sa && !$.user.su)) {
 			$.invalid(401);
+			return;
+		}
+	}
+
+	// CSRF protection: only for actions called from requests, the token is verified once per request
+	if (action.csrf && $.controller && !$.controller.$csrf) {
+		if (F.def.onCSRFcheck($.controller))
+			$.controller.$csrf = true;
+		else {
+			$.invalid(403);
 			return;
 		}
 	}

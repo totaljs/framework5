@@ -241,7 +241,7 @@ function Route(url, action, size) {
 
 		parent = F.routes.routes.findItem('id', t.id);
 
-		var apiroute = { auth: t.auth, params: params, actions: t.actions.join(','), action: action, timeout: t.timeout };
+		var apiroute = { auth: t.auth, params: params, actions: t.actions.join(','), action: action, timeout: t.timeout, csrf: t.flags.csrf === 1 };
 
 		t.apiendpoint = arr[0];
 
@@ -639,6 +639,32 @@ exports.split = function(url, lowercase) {
 	return arr;
 };
 
+// Compares the hostname of the origin (without the scheme and the port) with wildcards, e.g. "*.domain.com" is kept as ".domain.com"
+function corswildcard(origin, wildcard) {
+
+	let beg = origin.indexOf('://');
+
+	beg = beg === -1 ? 0 : beg + 3;
+
+	// The origin can't contain a path
+	if (origin.indexOf('/', beg) !== -1)
+		return false;
+
+	// The port
+	let end = origin.indexOf(':', beg);
+	if (end === -1)
+		end = origin.length;
+
+	for (let i = 0; i < wildcard.length; i++) {
+		let m = wildcard[i];
+		// The hostname must end with the wildcard (a wildcard with a port is compared with the whole origin)
+		if (((end - m.length) >= beg && origin.endsWith(m, end)) || (end !== origin.length && (origin.length - m.length) >= beg && origin.endsWith(m)))
+			return true;
+	}
+
+	return false;
+}
+
 exports.lookupcors = function(ctrl) {
 
 	// Custom handling
@@ -649,30 +675,25 @@ exports.lookupcors = function(ctrl) {
 
 	let origin = ctrl.headers.origin || '';
 
-	if (F.config.$cors !== '*' && !origin.endsWith(ctrl.headers.host)) {
+	if (F.config.$cors !== '*') {
 
-		let resume = false;
-		let cors = F.temporary.cors;
+		// The same origin: "scheme://" + host (the char before the host must be "/")
+		let host = ctrl.headers.host;
+		let index = host ? origin.length - host.length : 0;
 
-		if (cors) {
-			if (cors.strict[origin]) {
-				resume = true;
-			} else if (cors.wildcard.length) {
-				for (let m of cors.wildcard) {
-					if (origin.includes(m)) {
-						resume = true;
-						break;
-					}
-				}
+		if (index < 3 || origin.charCodeAt(index - 1) !== 47 || !origin.endsWith(host)) {
+
+			let cors = F.temporary.cors;
+
+			if (!cors || (cors.strict[origin] !== 1 && (!cors.wildcard.length || !corswildcard(origin, cors.wildcard)))) {
+				ctrl.fallback(400, 'Invalid origin (CORS)');
+				return false;
 			}
-		}
-
-		if (!resume) {
-			ctrl.fallback(400, 'Invalid origin (CORS)');
-			return false;
 		}
 	}
 
+	// The response depends on the origin
+	ctrl.response.headers.vary = 'Origin';
 	ctrl.response.headers['access-control-allow-origin'] = origin;
 	ctrl.response.headers['access-control-allow-credentials'] = 'true';
 	ctrl.response.headers['access-control-allow-methods'] = '*';
