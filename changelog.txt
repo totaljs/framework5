@@ -2,6 +2,7 @@
 0.0.21
 ========================
 
+- fixed XSS in `String.markdown()`: quotes are encoded in HTML attributes (links, images, auto-links, keywords, a language of a code block) and links support only `http:`, `https:`, `mailto:`, `tel:` and relative addresses (images also `data:image/`), another scheme (e.g. `javascript:`) is replaced with `#`
 - __breaking change__: fixed the CSRF protection, the `@csrf` flag in HTTP routes (also in API endpoints) and `csrf: true` in actions were not verified (only in WebSocket routes); a request without a valid token (`X-Csrf-Token` header or `csrf` query argument) is refused with `403` now, actions executed from the code are not verified
 - added a warning (printed once) when the CSRF protection is used without `secret_csrf` in the config
 - fixed checking of the origin in CORS: an origin which only ended with the host (e.g. `https://evilexample.com` for `example.com`) or which only contained a wildcard (e.g. `https://a.domain.com.evil.com` for `*.domain.com`) was allowed; the same origin must be in the form `scheme://host` and a wildcard is compared with the end of the hostname (the port is ignored)

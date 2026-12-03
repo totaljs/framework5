@@ -15,6 +15,42 @@ const REG_CODE = /`.*?`/g;
 const REG_ENCODETAGS = /<|>/g;
 const ENCODE = val => '&' + (val === '<' ? 'lt' : 'gt') + ';';
 const REG_NIL = /\0/g;
+const REG_QUOTE = /"/g;
+const REG_LINKSAFE = /^(https?|mailto|tel):/i;
+const REG_IMAGESAFE = /^data:image\//i;
+
+// Encodes a value for a HTML attribute
+function markdown_attr(value) {
+	return value.indexOf('"') === -1 ? value : value.replace(REG_QUOTE, '&quot;');
+}
+
+// Returns a safe URL address for a HTML attribute: relative addresses and "http:", "https:", "mailto:", "tel:" (+ "data:image/" for images)
+function markdown_url(value, image) {
+
+	value = value.trim();
+
+	for (var i = 0; i < value.length; i++) {
+
+		var c = value.charCodeAt(i);
+
+		// "/", "?", "#": a relative address without a scheme
+		if (c === 47 || c === 63 || c === 35)
+			break;
+
+		// "&": an encoded char in a possible scheme
+		if (c === 38)
+			return '#';
+
+		// ":" a scheme
+		if (c === 58) {
+			if (!REG_LINKSAFE.test(value) && (!image || !REG_IMAGESAFE.test(value)))
+				return '#';
+			break;
+		}
+	}
+
+	return markdown_attr(value);
+}
 
 function markdown_code(value) {
 	return value ? ('<code>' + value.substring(1, value.length - 1) + '</code>') : '';
@@ -27,7 +63,7 @@ function markdown_imagelinks(value) {
 
 	var end = value.lastIndexOf(')') + 1;
 	var img = value.substring(0, end);
-	var url = value.substring(end + 2, value.length - 1);
+	var url = markdown_url(value.substring(end + 2, value.length - 1));
 	var label = markdown_links(img);
 	var footnote = label.substring(0, 13);
 
@@ -68,13 +104,15 @@ function markdown_links(value) {
 		return (/^\d+$/).test(text) ? '<sup data-id="{0}" class="markdown-footnote">{1}</sup>'.format(link.substring(1), text) : '<span data-id="{0}" class="markdown-footnote">{1}</span>'.format(link.substring(1), text);
 
 	if (link.isEmail())
-		return '<a href="mailto:' + link + '" rel="nofollow">' + text + '</a>';
+		return '<a href="mailto:' + markdown_attr(link) + '" rel="nofollow">' + text + '</a>';
 
 	if (link.isPhone())
-		return '<a href="tel:' + link + '" rel="nofollow">' + text + '</a>';
+		return '<a href="tel:' + markdown_attr(link) + '" rel="nofollow">' + text + '</a>';
 
 	if (link.substring(0, 4) === 'www.')
 		link = 'https://' + link;
+
+	link = markdown_url(link);
 
 	var nofollow = link.charAt(0) === '@' ? ' rel="nofollow"' : REG_LINKEXTERNAL.test(link) ? ' target="_blank"' : '';
 	return '<a href="' + link + '"' + nofollow + '>' + text + '</a>';
@@ -97,13 +135,13 @@ function markdown_image(value) {
 		text = text.substring(1);
 	}
 
-	return '<img src="' + link + '" alt="' + text + '"' + (responsive === 1 ? ' class="img-responsive"' : responsive === 3 ? ' class="markdown-gallery"' : '') + ' border="0" loading="lazy" />';
+	return '<img src="' + markdown_url(link, true) + '" alt="' + markdown_attr(text) + '"' + (responsive === 1 ? ' class="img-responsive"' : responsive === 3 ? ' class="markdown-gallery"' : '') + ' border="0" loading="lazy" />';
 }
 
 function markdown_keywords(value) {
 	var keyword = value.substring(1, value.indexOf('}'));
 	var type = value.substring(value.lastIndexOf('(') + 1, value.lastIndexOf(')'));
-	return '<span class="markdown-keyword" data-type="{0}">{1}</span>'.format(type, keyword);
+	return '<span class="markdown-keyword" data-type="{0}">{1}</span>'.format(markdown_attr(type), keyword);
 }
 
 function markdown_links2(value) {
@@ -119,7 +157,7 @@ function markdown_links2(value) {
 	else if (!REG_LINKEXTERNAL.test(value))
 		url = 'http://' + url;
 
-	return '<a href="' + url + '" target="_blank">' + value + '</a>';
+	return '<a href="' + markdown_url(url) + '" target="_blank">' + value + '</a>';
 }
 
 function markdown_format(value, index, text) {
@@ -550,7 +588,7 @@ String.prototype.markdown = function(opt, nested) {
 			closeul();
 			iscode = true;
 			if (opt.code !== false)
-				tmp = '<div class="markdown-code markdown-line hidden"><pre class="noscrollbar"><code class="lang-{0}">'.format(lines[i].substring(3));
+				tmp = '<div class="markdown-code markdown-line hidden"><pre class="noscrollbar"><code class="lang-{0}">'.format(markdown_attr(lines[i].substring(3)));
 			continue;
 		}
 
@@ -719,7 +757,7 @@ String.prototype.markdown = function(opt, nested) {
 		if ((/^#\d+:(\s)+/).test(line)) {
 			if (opt.footnotes !== false) {
 				tmp = line.indexOf(':');
-				builder.push('<div class="markdown-footnotebody" data-id="{0}"><span>{0}:</span> {1}</div>'.format(line.substring(1, tmp).trim(), line.substring(tmp + 1).trim()));
+				builder.push('<div class="markdown-footnotebody" data-id="{0}"><span>{0}:</span> {1}</div>'.format(markdown_attr(line.substring(1, tmp).trim()),line.substring(tmp + 1).trim()));
 			}
 			continue;
 		}
