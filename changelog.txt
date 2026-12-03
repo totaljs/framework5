@@ -2,6 +2,7 @@
 0.0.21
 ========================
 
+- improved the one-way runtime script (`runtime.js`), an empty file is kept and it's evaluated after its content is written
 - added the commands `start [port]` and `stop` to the `total5` binary:
 	- `total5 start 8000` starts the app from the current directory in the background, it works like `node index.js 8000 > logs/debug.log &` (the port is optional)
 	- `total5 stop` stops the app by removing its `index.pid` file

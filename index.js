@@ -1246,7 +1246,8 @@ function runtimescript() {
 	F.Fs.stat(filename, function(err, stats) {
 
 		// A file changed a while ago can be still written
-		if (err || !stats.isFile() || (Date.now() - stats.mtimeMs) < 1000)
+		// An empty file is kept (it can be created first and written later)
+		if (err || !stats.isFile() || !stats.size || (Date.now() - stats.mtimeMs) < 1000)
 			return;
 
 		F.Fs.readFile(filename, 'utf8', function(err, body) {

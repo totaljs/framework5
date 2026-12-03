@@ -56,6 +56,22 @@ ON('ready', function() {
 			DEF.onError = onerror;
 			Test.print('An error of the script is handled', global.RUNTIMESCRIPT === 100 && errors.length === 1 && !Fs.existsSync(filename) ? null : 'Unexpected state: ' + global.RUNTIMESCRIPT + ', errors: ' + errors.length);
 			Test.print('Another file is not evaluated', global.RUNTIMESCRIPT2 === undefined && Fs.existsSync(filename2) ? null : 'Unexpected state');
+
+			// An empty file waits for its content
+			logs.length = 0;
+			Fs.writeFileSync(filename, '');
+			setTimeout(resume, 6500);
+		});
+
+		arr.push(function(resume) {
+			var runs = logs.filter(line => line.startsWith('--- RUN ---'));
+			Test.print('An empty file is kept and not evaluated', Fs.existsSync(filename) && !runs.length ? null : 'Unexpected state, exists: ' + Fs.existsSync(filename) + ', runs: ' + runs.length);
+			Fs.writeFileSync(filename, 'global.RUNTIMESCRIPT = 200;');
+			setTimeout(resume, 6500);
+		});
+
+		arr.push(function(resume) {
+			Test.print('The file is evaluated after its content is written', global.RUNTIMESCRIPT === 200 && !Fs.existsSync(filename) ? null : 'Unexpected state: ' + global.RUNTIMESCRIPT);
 			resume();
 		});
 
