@@ -39,7 +39,81 @@ const DOCS_URL = 'https://raw.githubusercontent.com/totaljs/skills/main/COOKBOOK
 const DOCS_EXPIRE = 300000; // 5 minutes
 const DOCS = { url: DOCS_URL, sections: null, etag: '', checked: 0, pending: null };
 
-let REVISIONS = null;
+// Meta data of revisions (a count of revisions for each path), they are stored in "/revisions/revisions.json"
+const REVISIONS = { paths: {}, writing: false, pending: false };
+
+REVISIONS.filename = () => PATH.join(PATH.root('revisions'), 'revisions.json');
+
+REVISIONS.load = function() {
+
+	var data = null;
+
+	try {
+		data = Total.Fs.readFileSync(REVISIONS.filename(), 'utf8').parseJSON();
+	} catch {
+
+		// Older versions stored meta data via MEMORIZE('revisions') in "/databases/memorize_revisions.json", they are moved
+		var old = PATH.join(Total.temporary.directories.databases || PATH.root('databases'), 'memorize_revisions.json');
+
+		try {
+			data = Total.Fs.readFileSync(old, 'utf8').parseJSON();
+		} catch {}
+
+		if (data && data.paths) {
+			REVISIONS.paths = data.paths;
+			if (REVISIONS.flush()) {
+				try {
+					Total.Fs.unlinkSync(old);
+				} catch {}
+			}
+			return;
+		}
+	}
+
+	REVISIONS.paths = data && data.paths && typeof(data.paths) === 'object' ? data.paths : {};
+};
+
+REVISIONS.serialize = () => JSON.stringify({ paths: REVISIONS.paths }, null, '\t');
+
+// Writes changes immediately (a next change during writing is written when the writing ends)
+REVISIONS.save = function() {
+
+	if (REVISIONS.writing) {
+		REVISIONS.pending = true;
+		return;
+	}
+
+	var filename = REVISIONS.filename();
+
+	REVISIONS.writing = true;
+	REVISIONS.pending = false;
+
+	Total.Fs.mkdir(Total.Path.dirname(filename), { recursive: true }, function() {
+		Total.Fs.writeFile(filename, REVISIONS.serialize(), function(err) {
+			REVISIONS.writing = false;
+			err && Total.error(err, 'remote: revisions.json');
+			REVISIONS.pending && REVISIONS.save();
+		});
+	});
+};
+
+// Writes changes synchronously, it returns "true" when the file is written
+REVISIONS.flush = function() {
+
+	var filename = REVISIONS.filename();
+
+	REVISIONS.pending = false;
+
+	try {
+		Total.Fs.mkdirSync(Total.Path.dirname(filename), { recursive: true });
+		Total.Fs.writeFileSync(filename, REVISIONS.serialize());
+		return true;
+	} catch (e) {
+		Total.error(e, 'remote: revisions.json');
+		return false;
+	}
+};
+
 let ADMIN = null;
 let isPROXY = false;
 
@@ -767,11 +841,11 @@ function tools() {
 
 	tools.registered = true;
 
-	REVISIONS = MEMORIZE('revisions');
+	REVISIONS.load();
 	ADMIN = new User({ id: 'ai', name: 'AI', sa: true });
 
-	if (!REVISIONS.paths)
-		REVISIONS.paths = {};
+	// A change which is just being written is written again when the app is exiting
+	ON('exit', () => (REVISIONS.writing || REVISIONS.pending) && REVISIONS.flush());
 
 	NEWACTION('App_info', {
 		summary: `Returns general information about the current project, including its name, framework, version, runtime, and other relevant project metadata. Use it to understand the project environment before inspecting or modifying the project.

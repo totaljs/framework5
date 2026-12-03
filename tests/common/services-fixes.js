@@ -1,10 +1,10 @@
 /* eslint-disable */
 
-// The state before the framework and the MCP tools create the directory (MEMORIZE('revisions'))
+// The state before the framework and the MCP tools create directories
 const DATABASES = require('path').join(__dirname, 'databases');
-const REVISIONSFILE = require('path').join(DATABASES, 'memorize_revisions.json');
+const REVISIONS = require('path').join(__dirname, 'revisions');
 const HASDATABASES = require('fs').existsSync(DATABASES);
-const HASREVISIONSFILE = require('fs').existsSync(REVISIONSFILE);
+const HASREVISIONS = require('fs').existsSync(REVISIONS);
 
 require('../../index'); // Total.js framework v5
 require('../../test'); // Unit test module
@@ -16,9 +16,9 @@ function remove(path) {
 	} catch (e) {}
 }
 
-// MEMORIZE('revisions') is written when the app is exiting, so its file is removed after that
+// Meta data of revisions (/revisions/revisions.json) can be written after the test, so the directory is removed when the process ends
 process.on('exit', function() {
-	!HASREVISIONSFILE && remove(REVISIONSFILE);
+	!HASREVISIONS && remove(REVISIONS);
 	!HASDATABASES && remove(DATABASES);
 });
 

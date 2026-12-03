@@ -1,17 +1,7 @@
 /* eslint-disable */
 
-// The tools create the "databases" directory (MEMORIZE), it's removed when the test ends
-const DATABASES = require('path').join(__dirname, 'databases');
-const HASDATABASES = require('fs').existsSync(DATABASES);
-
 require('../../index'); // Total.js framework v5
 require('../../test'); // Unit test module
-
-process.on('exit', function() {
-	try {
-		!HASDATABASES && require('fs').rmSync(DATABASES, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-	} catch (e) {}
-});
 
 const PORT = 8499;
 const DOCSPORT = 8500;

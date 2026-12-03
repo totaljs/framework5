@@ -2,6 +2,7 @@
 0.0.21
 ========================
 
+- improved the MCP edit tools: meta data of revisions are stored in `/revisions/revisions.json` (instead of `MEMORIZE('revisions')` in `/databases/memorize_revisions.json`), they are written immediately after a change and existing meta data are moved automatically
 - fixed XSS in `String.markdown()`: quotes are encoded in HTML attributes (links, images, auto-links, keywords, a language of a code block) and links support only `http:`, `https:`, `mailto:`, `tel:` and relative addresses (images also `data:image/`), another scheme (e.g. `javascript:`) is replaced with `#`
 - __breaking change__: fixed the CSRF protection, the `@csrf` flag in HTTP routes (also in API endpoints) and `csrf: true` in actions were not verified (only in WebSocket routes); a request without a valid token (`X-Csrf-Token` header or `csrf` query argument) is refused with `403` now, actions executed from the code are not verified
 - added a warning (printed once) when the CSRF protection is used without `secret_csrf` in the config

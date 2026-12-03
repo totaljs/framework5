@@ -1,10 +1,8 @@
 /* eslint-disable */
 
-// The state before the framework and the tools create the directory
-const DATABASES = require('path').join(__dirname, 'databases');
-const REVISIONSFILE = require('path').join(DATABASES, 'memorize_revisions.json');
-const HASDATABASES = require('fs').existsSync(DATABASES);
-const HASREVISIONSFILE = require('fs').existsSync(REVISIONSFILE);
+// The state before the MCP tools create the directory with revisions
+const REVISIONS = require('path').join(__dirname, 'revisions');
+const HASREVISIONS = require('fs').existsSync(REVISIONS);
 
 require('../../index'); // Total.js framework v5
 require('../../test'); // Unit test module
@@ -22,10 +20,9 @@ require('../../remote').tools();
 
 CONF.$imprint = false;
 
-// MEMORIZE('revisions') of the tools is written when the app is exiting, so its file is removed after that
+// Meta data of revisions (/revisions/revisions.json) can be written after the test, so the directory is removed when the process ends
 process.on('exit', function() {
-	!HASREVISIONSFILE && remove(REVISIONSFILE);
-	!HASDATABASES && remove(DATABASES);
+	!HASREVISIONS && remove(REVISIONS);
 });
 
 NEWACTION('McpFixes|crash', {

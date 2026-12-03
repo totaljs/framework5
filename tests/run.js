@@ -35,6 +35,7 @@ tests.push('common/memorize-exit.js');
 tests.push('common/blocked.js');
 tests.push('common/config-local.js');
 tests.push('common/mcp-docs.js');
+tests.push('common/mcp-revisions.js');
 tests.push('common/static-traversal.js');
 tests.push('common/multipart-limits.js');
 tests.push('common/websocket-limits.js');
