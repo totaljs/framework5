@@ -3,7 +3,13 @@
 // https://www.totaljs.com
 // ===================================================
 
+// The framework is loaded from "node_modules" ($ npm install total5):
 require('total5');
+
+// Without npm: the whole framework is also available as a single file "total5.js".
+// Download it from https://github.com/totaljs/framework5/blob/main/tools/total5.js,
+// save it next to this script and replace the line above with:
+// require('./total5.js');
 
 const options = {};
 
