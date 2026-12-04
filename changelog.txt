@@ -35,6 +35,19 @@
 - added a new global event `ON('action', function(action, $) {})` for capturing calling action
 - added a new action's handler `action.onresponse(err, res)` for capturing output from the action
 
+- __breaking change__: fixed `#middleware` and `@flags` of API endpoints declared after the first one, they were ignored (e.g. an endpoint with the middleware `#admin` was open)
+	- the middleware of the first endpoint still runs for all endpoints of the same API route
+	- an endpoint whose flags do not match (`@xhr`, `@debug`, etc.) refuses the request
+- fixed API requests with the schema `constructor` or `__proto__`, they got no answer
+- fixed the middleware of WebSocket routes: a name that is not registered skipped all the following ones (e.g. an authorization)
+- fixed `FILE` routes with a middleware, the request got no answer
+- fixed `String.parseEncoded()` (query strings and `urlencoded` bodies): an encoded character in a key (`user%5Bname%5D=1&b=2`) stopped the parsing and `=` in a value (`token=YWJj==`) was added to the key
+- fixed JSON schemas: `maxItems` refused shorter arrays and accepted longer ones, `minimum`, `maximum`, `exclusiveMinimum` and `exclusiveMaximum` with `0` were not checked
+- fixed `FILESTORAGE().rebuild()` with more than 500 files, the index was damaged
+- fixed renamed fields in `NOSQL()` (`.fields('name as title')`), they worked only for the first time
+- fixed `String.markdown()`: a text that ends with the first line of a table threw an exception
+- fixed links in views with `CONF.$root`: `<a href="/b/">` was changed to `<ahref="/app/b/">`
+
 ========================
 0.0.20
 ========================

@@ -1032,8 +1032,7 @@ FP._rebuild = function(callback) {
 			builder.push(JSON.stringify(item));
 		}
 
-		builder.limit(500, (items, next) => F.Fs.appendFile(self.logger, items.join('\n'), next), function() {
-			F.Fs.appendFile(self.logger, '\n', NOOP);
+		builder.limit(500, (items, next) => F.Fs.appendFile(self.logger, items.join('\n') + '\n', next), function() {
 			self.pause = false;
 			callback && callback();
 		});

@@ -164,6 +164,7 @@ NoSQLQueryBuilder.prototype.fields = function(value) {
 		self.$fields = tmp.map;
 		self.$fieldsall = tmp.all;
 		self.$fieldsremove = tmp.rem;
+		self.$fieldsrename = tmp.rename;
 	}
 	return self;
 };
