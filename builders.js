@@ -1513,6 +1513,8 @@ ActionCaller.prototype.exec = function() {
 				action.cache($, response);
 		}
 
+		action.onresponse && action.onresponse(err, response);
+
 		if (err) {
 			// close
 			self.cancel();
@@ -1622,11 +1624,8 @@ ActionCaller.prototype.exec = function() {
 		}
 	}
 
-	if (action.timeout) {
-		$.$timeout = setTimeout(function() {
-			$.invalid('Timeout.');
-		}, action.timeout);
-	}
+	if (action.timeout)
+		$.$timeout = setTimeout($ => $.invalid('Timeout.'), action.timeout, $);
 
 	if (action.middleware) {
 		action.middleware.wait(function(name, next) {
@@ -1649,13 +1648,17 @@ ActionCaller.prototype.exec = function() {
 
 // An "async" action that throws gives a rejected Promise: the action is answered with an error instead of waiting for the timeout
 function actionexec(action, $) {
+
+	if (F.$events.action)
+		F.emit('action', action, $);
+
 	let response = action.action($, $.payload);
 	if (response && typeof(response.catch) === 'function')
 		response.catch(err => $.$end ? $.throw(err) : $.invalidsafe(500, err));
 }
 
 ActionCaller.prototype.finish = function(value) {
-	var self = this;
+	let self = this;
 	self.finish = null;
 	if (self.options.callback) {
 
