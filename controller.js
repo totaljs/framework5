@@ -1043,7 +1043,7 @@ Controller.prototype.$route = function() {
 			if (route) {
 				ctrl.route = route;
 				if (route.middleware.length)
-					middleware(ctrl);
+					middleware(ctrl, route.middleware);
 				else
 					route.action(ctrl);
 				return;
@@ -1333,7 +1333,7 @@ function execute(ctrl, skipmiddleware) {
 	}
 
 	if (!skipmiddleware && ctrl.route.middleware.length) {
-		middleware(ctrl);
+		middleware(ctrl, ctrl.route.middleware);
 	} else {
 
 		if (ctrl.route.api) {
@@ -1351,7 +1351,7 @@ function execute(ctrl, skipmiddleware) {
 				let schema = body.schema.split('/');
 				let endpoint = ctrl.route.api[schema[0]];
 
-				if (endpoint) {
+				if (endpoint && F.TRouting.compareflags(ctrl, [endpoint])) {
 
 					if ((endpoint.auth === 1 && ctrl.user == null) || (endpoint.auth === 2 && ctrl.user)) {
 						ctrl.fallback(401);
@@ -1361,6 +1361,16 @@ function execute(ctrl, skipmiddleware) {
 					// CSRF protection of the API endpoint
 					if (endpoint.csrf && !csrf(ctrl))
 						return;
+
+					// The endpoints share one route, each endpoint can have its own middleware
+					if (skipmiddleware !== 'endpoint') {
+						let names = endpoint.middleware.filter(name => !ctrl.route.middleware.includes(name));
+						if (names.length) {
+							body.schema += query == null ? '' : ('?' + query);
+							middleware(ctrl, names, 'endpoint');
+							return;
+						}
+					}
 
 					let params = {};
 					if (endpoint.params) {
@@ -1795,17 +1805,19 @@ function send_file(ctrl, path, ext) {
 	}
 }
 
-function middleware(ctrl) {
+function middleware(ctrl, names, type) {
 	var run = function(index) {
-		let name = ctrl.route.middleware[index];
+		let name = names[index];
 		if (name) {
 			let fn = F.routes.middleware[name];
 			if (fn)
 				fn(ctrl, () => run(index + 1));
 			else
 				run(index + 1);
-		} else
-			execute(ctrl, true);
+		} else if (ctrl.route.type === 'file')
+			ctrl.route.action(ctrl);
+		else
+			execute(ctrl, type || true);
 	};
 	run(0);
 }

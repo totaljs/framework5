@@ -229,21 +229,21 @@ function check_number(meta, error, value, errplus, path) {
 		}
 	}
 
-	if (meta.maximum) {
+	if (meta.maximum || meta.maximum === 0) {
 		if (value > meta.maximum) {
 			error.push2(errplus + meta.$$ID, path);
 			return;
 		}
 	}
 
-	if (meta.exclusiveMaximum) {
+	if (meta.exclusiveMaximum || meta.exclusiveMaximum === 0) {
 		if (value >= meta.exclusiveMaximum) {
 			error.push2(errplus + meta.$$ID, path);
 			return;
 		}
 	}
 
-	if (meta.minimum) {
+	if (meta.minimum || meta.minimum === 0) {
 		if (value < meta.minimum) {
 			error.push2(errplus + meta.$$ID, path);
 			return;
@@ -265,7 +265,7 @@ function check_number(meta, error, value, errplus, path) {
 			break;
 	}
 
-	if (meta.exclusiveMinimum) {
+	if (meta.exclusiveMinimum || meta.exclusiveMinimum === 0) {
 		if (value <= meta.exclusiveMinimum) {
 			error.push2(errplus + meta.$$ID, path);
 			return;
@@ -513,7 +513,7 @@ function check_array(meta, error, value, stop, definitions, path, partial) {
 		return;
 	}
 
-	if (meta.maxItems && response.length < meta.maxItems) {
+	if (meta.maxItems && response.length > meta.maxItems) {
 		error.push2(meta.$$ID, currentpath);
 		return;
 	}

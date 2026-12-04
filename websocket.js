@@ -940,7 +940,7 @@ function middleware(ctrl) {
 			if (fn)
 				fn(ctrl, () => run(index + 1));
 			else
-				prepare(ctrl);
+				run(index + 1);
 		} else
 			prepare(ctrl);
 	};

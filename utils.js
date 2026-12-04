@@ -2473,10 +2473,8 @@ SP.ROOT = function(noremap) {
 };
 
 function $urlremap(text) {
-	var plus = text[0] == ' ' ? 1 : 0;
-	var pos = (text[plus] === 'h' ? 6 : 5) + plus;
-	var url = text.substring(pos, text.length - 1);
-	return REG_URLEXT.test(url) ? text : ((text[plus] === 'h' ? 'href' : 'src') + '="' + F.config.$root + (text[pos] === '/' ? text.substring(pos + 1) : text));
+	var pos = text.indexOf('"') + 1;
+	return text[pos] !== '/' || REG_URLEXT.test(text.substring(pos, text.length - 1)) ? text : (text.substring(0, pos) + F.config.$root + text.substring(pos + 1));
 }
 
 function $urlajax(text) {
@@ -2867,7 +2865,8 @@ function parseQueryArgumentsDecode(val) {
 	}
 }
 
-const QUERY_ALLOWED = { '45': 1, '95': 1, 46: 1, '91': 1, '93': 1 };
+const QUERY_ALLOWED = { '37': 1, '43': 1, '45': 1, '95': 1, 46: 1, '91': 1, '93': 1 };
+const REG_QUERYKEY = /^[a-z0-9\-_.[\]]+$/i;
 
 SP.parseEncoded = function() {
 
@@ -2893,9 +2892,6 @@ SP.parseEncoded = function() {
 				if (decodev)
 					val = parseQueryArgumentsDecode(val);
 
-				if (decodek)
-					key = parseQueryArgumentsDecode(key);
-
 				if (obj[key])
 					obj[key] += ',' + val;
 				else
@@ -2918,15 +2914,20 @@ SP.parseEncoded = function() {
 
 		} else {
 
-			if (n === 61) {
-				if ((i - pos) > F.config.$httpmaxkey)
+			if (n === 61 && !is) {
+
+				if (pos < i)
+					key += str.substring(pos, i);
+
+				if (decodek)
+					key = parseQueryArgumentsDecode(key);
+
+				// A decoded key can contain only the same characters as a plain key
+				if (key.length > F.config.$httpmaxkey || !REG_QUERYKEY.test(key))
 					key = '';
-				else {
-					if (pos < i)
-						key += str.substring(pos, i);
-					pos = i + 1;
-					is = true;
-				}
+
+				pos = i + 1;
+				is = true;
 				continue;
 			}
 

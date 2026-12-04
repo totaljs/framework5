@@ -241,7 +241,7 @@ function Route(url, action, size) {
 
 		parent = F.routes.routes.findItem('id', t.id);
 
-		var apiroute = { auth: t.auth, params: params, actions: t.actions.join(','), action: action, timeout: t.timeout, csrf: t.flags.csrf === 1 };
+		var apiroute = { auth: t.auth, params: params, actions: t.actions.join(','), action: action, timeout: t.timeout, csrf: t.flags.csrf === 1, flags: t.flags, middleware: t.middleware };
 
 		t.apiendpoint = arr[0];
 
@@ -251,7 +251,7 @@ function Route(url, action, size) {
 			t.parent = parent;
 		} else {
 			if (!t.api)
-				t.api = {};
+				t.api = Object.create(null);
 			t.api[arr[0]] = apiroute;
 		}
 
@@ -518,6 +518,8 @@ function compareflags(ctrl, routes, auth) {
 		return route;
 	}
 }
+
+exports.compareflags = compareflags;
 
 exports.lookup = function(ctrl, auth = 0, skip = false) {
 

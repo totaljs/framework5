@@ -652,7 +652,7 @@ String.prototype.markdown = function(opt, nested) {
 
 			if (!table) {
 				var next = lines[i + 1];
-				if (next[0] === '|') {
+				if (next?.[0] === '|') {
 					if (next.indexOf('--') === -1) {
 						if (opt.tables !== false)
 							builder.push('<table class="table table-bordered"><thead>');

@@ -44,6 +44,8 @@ tests.push('common/nosql-dates.js');
 tests.push('common/cors.js');
 tests.push('common/csrf.js');
 tests.push('common/markdown-xss.js');
+tests.push('common/routing-fixes.js');
+tests.push('common/data-fixes.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');
