@@ -2,6 +2,12 @@
 0.0.21
 ========================
 
+- improved actions: `$.input` is the property with the input data (it follows the `input` in the declaration of the action), `$.payload` is a getter/setter of `$.input` (like `$.model` and `$.value`)
+- fixed closing of a WebSocket connection after a compressed message (`permessage-deflate`): the closing frame was processed as compressed data, `WEBSOCKETCLIENT` threw an exception and the code with the message of closing were lost
+- fixed `ACTION().output(fn)`, the handler wasn't called when the call was refused before executing of the action (invalid input, query or params, `401`, `403`, missing permissions, or an action which doesn't exist)
+- fixed the `action` event, it's emitted when `caller.$` contains `id`, `name`, `user`, `controller` and `config` of the action (before reading of handlers from `caller.options`)
+- added `ACTION().input(data)`, `ACTION().payload(data)` is its alias
+- fixed `ACTION(name, data).payload(data)`, the method was replaced with the data
 - improved the MCP edit tools: meta data of revisions are stored in `/revisions/revisions.json` (instead of `MEMORIZE('revisions')` in `/databases/memorize_revisions.json`), they are written immediately after a change and existing meta data are moved automatically
 - fixed XSS in `String.markdown()`: quotes are encoded in HTML attributes (links, images, auto-links, keywords, a language of a code block) and links support only `http:`, `https:`, `mailto:`, `tel:` and relative addresses (images also `data:image/`), another scheme (e.g. `javascript:`) is replaced with `#`
 - __breaking change__: fixed the CSRF protection, the `@csrf` flag in HTTP routes (also in API endpoints) and `csrf: true` in actions were not verified (only in WebSocket routes); a request without a valid token (`X-Csrf-Token` header or `csrf` query argument) is refused with `403` now, actions executed from the code are not verified
