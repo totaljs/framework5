@@ -32,27 +32,27 @@ Options.prototype = {
 	},
 
 	get value() {
-		return this.payload;
+		return this.input;
 	},
 
 	get model() {
-		return this.payload;
+		return this.input;
 	},
 
-	get input() {
-		return this.payload;
+	get payload() {
+		return this.input;
 	},
 
 	set value(value) {
-		this.payload = value;
+		this.input = value;
 	},
 
 	set model(value) {
-		this.payload = value;
+		this.input = value;
 	},
 
-	set input(value) {
-		this.payload = value;
+	set payload(value) {
+		this.input = value;
 	},
 
 	get url() {
@@ -1449,6 +1449,7 @@ ActionCaller.prototype.exec = function() {
 
 	if (!action) {
 		self.error.push('The action "{0}" not found'.format(meta.id));
+		self.options.output && self.options.output.call(self.$, self.error);
 		self.cancel();
 		return;
 	}
@@ -1482,6 +1483,23 @@ ActionCaller.prototype.exec = function() {
 			$.config[key] = self.options.config[key];
 	}
 
+	// The event is emitted when "$" knows the action, the controller and the user
+	// A listener can still change the handlers in "caller.options", they are read below
+	if (F.$events.action)
+		F.emit('action', self);
+
+	if (self.options.debug)
+		$.debug2 = self.options.debug;
+
+	if (self.options.status)
+		$.status2 = self.options.status;
+
+	if (self.options.progress)
+		$.progress2 = self.options.progress;
+
+	if (self.options.output)
+		$.output2 = self.options.output;
+
 	action.called++;
 
 	$.$callback = function(err, response) {
@@ -1502,10 +1520,10 @@ ActionCaller.prototype.exec = function() {
 
 			if (action.extend) {
 				if (action.extend.includes('.'))
-					U.set($.payload, action.extend, response);
+					U.set($.input, action.extend, response);
 				else
-					$.payload[action.extend] = response;
-				response = $.payload;
+					$.input[action.extend] = response;
+				response = $.input;
 			}
 
 			// The "cache" option of the action: the final response is kept for the next call with the same key
@@ -1513,7 +1531,7 @@ ActionCaller.prototype.exec = function() {
 				action.cache($, response);
 		}
 
-		action.onresponse && action.onresponse(err, response);
+		$.output2 && $.output2(err, response);
 
 		if (err) {
 			// close
@@ -1568,7 +1586,7 @@ ActionCaller.prototype.exec = function() {
 
 	let params = self.options.params || EMPTYOBJECT;
 	let query = self.options.query || EMPTYOBJECT;
-	let payload = self.options.payload || (action.extend ? {} : EMPTYOBJECT);
+	let payload = self.options.input || (action.extend ? {} : EMPTYOBJECT);
 	let response = null;
 
 	if (action.jsquery) {
@@ -1576,7 +1594,7 @@ ActionCaller.prototype.exec = function() {
 		response = action.jsquery.transform(query, false, self.error);
 		self.error.prefix = '';
 		if (response.error) {
-			self.cancel();
+			$.$callback(self.error);
 			return;
 		}
 		$.query = response.response || {};
@@ -1588,7 +1606,7 @@ ActionCaller.prototype.exec = function() {
 		response = action.jsparams.transform(params, false, self.error);
 		self.error.prefix = '';
 		if (response.error) {
-			self.cancel();
+			$.$callback(self.error);
 			return;
 		}
 		$.params = response.response || {};
@@ -1598,21 +1616,12 @@ ActionCaller.prototype.exec = function() {
 	if (action.jsinput && type !== '-') {
 		response = action.jsinput.transform(payload, action.partial, self.error);
 		if (response.error) {
-			self.cancel();
+			$.$callback(self.error);
 			return;
 		}
-		$.payload = response.response || {};
+		$.input = response.response || {};
 	} else
-		$.payload = payload;
-
-	if (self.options.debug)
-		$.debug2 = self.options.debug;
-
-	if (self.options.status)
-		$.status2 = self.options.status;
-
-	if (self.options.progress)
-		$.progress2 = self.options.progress;
+		$.input = payload;
 
 	// The "cache" option of the action: a cached response skips the middleware and the action
 	if (action.cache) {
@@ -1638,21 +1647,17 @@ ActionCaller.prototype.exec = function() {
 			}
 		}, function() {
 			action.oninput && action.oninput($);
-			actionexec(action, $);
+			actionexec(action, $, self);
 		});
 	} else {
 		action.oninput && action.oninput($);
-		actionexec(action, $);
+		actionexec(action, $, self);
 	}
 };
 
 // An "async" action that throws gives a rejected Promise: the action is answered with an error instead of waiting for the timeout
-function actionexec(action, $) {
-
-	if (F.$events.action)
-		F.emit('action', action, $);
-
-	let response = action.action($, $.payload);
+function actionexec(action, $, self) {
+	let response = action.action($, $.input);
 	if (response && typeof(response.catch) === 'function')
 		response.catch(err => $.$end ? $.throw(err) : $.invalidsafe(500, err));
 }
@@ -1681,12 +1686,12 @@ ActionCaller.prototype.cancel = function() {
 	self.exec();
 };
 
-ActionCaller.prototype.payload = function(value) {
+ActionCaller.prototype.input = ActionCaller.prototype.payload = function(value) {
 
 	if (value instanceof Options)
-		value = value.payload;
+		value = value.input;
 
-	this.options.payload = value;
+	this.options.input = value;
 	return this;
 };
 
@@ -1755,6 +1760,11 @@ ActionCaller.prototype.callback = ActionCaller.prototype.pipe = function(value) 
 	return this;
 };
 
+ActionCaller.prototype.output = function(fn) {
+	this.options.output = fn;
+	return this;
+};
+
 ActionCaller.prototype.promise = function($) {
 	var self = this;
 	return new Promise(function(resolve, reject) {
@@ -1809,10 +1819,10 @@ exports.action = function(name, payload, controller) {
 	}
 
 	let action = new ActionCaller();
+	action.id = name;
 	action.controller = controller;
-	action.payload = payload;
 	action.actions = actions.slice(0);
-	action.options.payload = payload;
+	action.options.input = payload;
 	action.options.user = controller?.user;
 	action.options.query = controller?.query;
 	action.options.params = controller?.params;

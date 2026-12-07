@@ -44,6 +44,9 @@ tests.push('common/nosql-dates.js');
 tests.push('common/cors.js');
 tests.push('common/csrf.js');
 tests.push('common/markdown-xss.js');
+tests.push('common/actions-input.js');
+tests.push('common/actions-output.js');
+tests.push('common/websocket-close.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');
