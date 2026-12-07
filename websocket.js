@@ -409,7 +409,8 @@ Controller.prototype.parse = function() {
 	// Not Ping & Pong
 	if (current.type !== 0x09 && current.type !== 0x0A) {
 
-		if (current.compressed && ctrl.inflate) {
+		// Control frames (close) are never compressed
+		if (current.compressed && ctrl.inflate && current.type < 0x08) {
 
 			var buf = getFrameData(current.buffer, index, length, current.isMask);
 
@@ -1636,7 +1637,8 @@ WebSocketClient.prototype.parse = function() {
 	// Not Ping & Pong
 	if (current.type !== 0x09 && current.type !== 0x0A) {
 
-		if (current.compressed && self.inflate) {
+		// Control frames (close) are never compressed
+		if (current.compressed && self.inflate && current.type < 0x08) {
 
 			var buf = getFrameData(current.buffer, index, length, current.isMask);
 
