@@ -40,6 +40,11 @@
 - improved the one-way runtime script (`runtime.js`), its run is printed to the console: `--- RUN --- [ 2026-12-02 09:49:26 ] --------> /runtime.js`
 - added a new global event `ON('action', function(action, $) {})` for capturing calling action
 - added a new action's handler `action.onresponse(err, res)` for capturing output from the action
+- fixed revisions in the MCP tool `App_write`: the content of an existing file is stored as a revision before the change when it's not in the last revision (a file without revisions, or a file changed outside of the tool), the original content was lost
+- improved the MCP tool `App_delete`: revisions of deleted files are kept (they were removed with the file), the last content is stored as a revision before removing and the tool returns its `revision`, so a deleted file can be restored via `App_restore`; `App_read` returns the last `revision` of a deleted file
+- added `msg.user` (optional) to messages from the MCP proxy to a connected project: the proxy sends the name of the user identified by `Total.mcp.auth` and the project writes it to the log of operations (permissions of the tool are not changed)
+- added the log of operations of the MCP edit tools: `/revisions/revisions.log`, each line is a JSON `{ dt, type, user, ... }` with the operation which changed the project (`write`, `backup`, `delete`, `move`, `mkdir`, `shell`, `restart`)
+- added `msg.ip` and `msg.ua` to messages from the MCP proxy to a connected project (the IP address and the user-agent of the MCP client), they are written to the log of operations
 
 ========================
 0.0.20

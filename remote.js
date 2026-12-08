@@ -114,6 +114,66 @@ REVISIONS.flush = function() {
 	}
 };
 
+// The log of operations of the MCP tools "App_*" which change the project: "/revisions/revisions.log"
+// Each line is a JSON: { dt, type, user, ip, ua, ... }, types: write, backup, delete, move, mkdir, shell, restart
+REVISIONS.logname = () => PATH.join(PATH.root('revisions'), 'revisions.log');
+
+// type {String}
+// $ {Options} the name of the user is read from "$.user.name", the IP address and the user-agent from the request
+//             or from the message of the MCP proxy ("$.config.ip", "$.config.ua")
+// data {Object} optional, additional fields
+REVISIONS.log = function(type, $, data) {
+
+	var obj = {};
+	obj.dt = new Date();
+	obj.type = type;
+
+	if ($) {
+
+		if ($.user && $.user.name)
+			obj.user = $.user.name;
+
+		var ip = $.ip || $.config.ip;
+		var ua = $.controller ? useragent($) : $.config.ua;
+
+		if (ip)
+			obj.ip = ip;
+
+		if (ua)
+			obj.ua = ua;
+	}
+
+	if (data) {
+		for (var key in data) {
+			if (data[key] !== undefined)
+				obj[key] = data[key];
+		}
+	}
+
+	// The line is written synchronously: lines keep the order of operations and nothing is lost when the app is restarted
+	var filename = REVISIONS.logname();
+	var line = JSON.stringify(obj) + '\n';
+
+	try {
+		Total.Fs.appendFileSync(filename, line);
+	} catch {
+		try {
+			Total.Fs.mkdirSync(Total.Path.dirname(filename), { recursive: true });
+			Total.Fs.appendFileSync(filename, line);
+		} catch (e) {
+			Total.error(e, 'remote: revisions.log');
+		}
+	}
+};
+
+// Returns the user-agent of the request: parsed (e.g. "Chrome 120") or the beginning of the header (MCP clients)
+function useragent($) {
+	var ua = $.ua;
+	if (!ua && $.controller && $.controller.headers)
+		ua = ($.controller.headers['user-agent'] || '').substring(0, 100);
+	return ua || undefined;
+}
+
 let ADMIN = null;
 let isPROXY = false;
 
@@ -707,6 +767,9 @@ exports.mcp = function(url) {
 			// msg.id {String}
 			// msg.name {String}
 			// msg.input {Object}
+			// msg.user {String} optional, a name of the user who called the tool (for "/revisions/revisions.log")
+			// msg.ip {String} the IP address of the user (for the log)
+			// msg.ua {String} the user-agent of the user (for the log)
 
 			// OUTPUT:
 			// res.id {String}
@@ -724,8 +787,23 @@ exports.mcp = function(url) {
 				return;
 			}
 
+			// The tool runs with the same permissions, the name of the user is used in the log of operations
+			let user = ADMIN;
+
+			if (msg.user && typeof(msg.user) === 'string')
+				user = new User({ id: ADMIN.id, name: msg.user.substring(0, 100), sa: true });
+
+			// The IP address and the user-agent of the user are used in the log of operations only
+			let config = {};
+
+			if (msg.ip && typeof(msg.ip) === 'string')
+				config.ip = msg.ip.substring(0, 50);
+
+			if (msg.ua && typeof(msg.ua) === 'string')
+				config.ua = msg.ua.substring(0, 100);
+
 			try {
-				res.output = await ACTION(msg.name, msg.input).env('mcp').user(ADMIN).promise();
+				res.output = await ACTION(msg.name, msg.input).env('mcp').user(user).config(config).promise();
 			} catch (e) {
 				res.error = e.toString();
 			}
@@ -826,7 +904,8 @@ function forward($, model) {
 	if (client) {
 		let id = GUID(10);
 		client.callbacks[id] = $;
-		client.send({ id: id, name: $.id, input: model });
+		// "user" is the name of the user identified by "Total.mcp.auth", "ip" and "ua" are from the request of the MCP client
+		client.send({ id: id, name: $.id, input: model, user: $.user && typeof($.user.name) === 'string' ? $.user.name : undefined, ip: $.ip || undefined, ua: useragent($) });
 	} else
 		$.invalid(ERR_OFFLINE);
 
@@ -928,6 +1007,35 @@ of the documentation. Prefer it over assumptions or general framework knowledge.
 		}
 	});
 
+	// Stores the current content of the file as a revision when it's not in the last revision
+	// (a file without revisions, or a file changed outside of the tools). It returns the last revision.
+	async function revisionbackup($, path, filename, stat) {
+
+		let rev = REVISIONS.paths[path] || 0;
+		let revname = PATH.join(PATH.root('revisions'), HASH(path, true) + '_{0}.rev');
+		let is = rev === 0;
+
+		if (!is) {
+			try {
+				let last = await Total.FsPromises.stat(revname.format(rev));
+				is = last.size !== stat.size || !(await Total.FsPromises.readFile(filename)).equals(await Total.FsPromises.readFile(revname.format(rev)));
+			} catch {
+				is = true;
+			}
+		}
+
+		if (is) {
+			await Total.FsPromises.mkdir(PATH.root('revisions'), { recursive: true });
+			await Total.FsPromises.cp(filename, revname.format(rev + 1));
+			rev++;
+			REVISIONS.paths[path] = rev;
+			REVISIONS.save();
+			REVISIONS.log('backup', $, { path: path, revision: rev });
+		}
+
+		return rev;
+	}
+
 	NEWACTION('App_read', {
 		summary: 'Reads the contents of one or more project files. Use it to inspect existing code and configuration before making changes.',
 		input: '*paths:[String]',
@@ -948,6 +1056,10 @@ of the documentation. Prefer it over assumptions or general framework knowledge.
 
 					if (err) {
 						obj.error = 'FILE_NOT_FOUND';
+						// A deleted file can be restored from its last revision
+						let rev = REVISIONS.paths[normalize(filename)];
+						if (rev)
+							obj.revision = rev;
 					} else {
 						obj.content = response;
 						obj.revision = REVISIONS.paths[normalize(filename)] || 0;
@@ -986,6 +1098,25 @@ of the documentation. Prefer it over assumptions or general framework knowledge.
 			} catch {}
 
 			let created = stat == null;
+			let rev = REVISIONS.paths[model.path] || 0;
+			let revname = PATH.join(backup, HASH(model.path, true) + '_{0}.rev');
+
+			try {
+				await Total.FsPromises.mkdir(backup, { recursive: true });
+			} catch {}
+
+			// A backup of the file before the change
+			if (stat && stat.isFile()) {
+				try {
+					rev = await revisionbackup($, model.path, filename, stat);
+				} catch (e) {
+					// The file is not changed without the backup
+					delete model.content;
+					model.error = e.code;
+					$.callback(model);
+					return;
+				}
+			}
 
 			try {
 				await Total.FsPromises.writeFile(filename, model.content || '', 'utf8');
@@ -996,14 +1127,12 @@ of the documentation. Prefer it over assumptions or general framework knowledge.
 				return;
 			}
 
-			let rev = REVISIONS.paths[model.path] || 0;
-
 			rev++;
 
 			REVISIONS.paths[model.path] = rev;
 			REVISIONS.save();
 
-			let target = PATH.join(backup, HASH(model.path, true) + '_' + rev + '.rev');
+			let target = revname.format(rev);
 
 			try {
 				await Total.FsPromises.cp(filename, target);
@@ -1013,6 +1142,8 @@ of the documentation. Prefer it over assumptions or general framework knowledge.
 				$.callback(model);
 				return;
 			}
+
+			REVISIONS.log('write', $, { path: model.path, revision: rev, created: created || undefined });
 
 			let response = {};
 			response.path = model.path;
@@ -1034,6 +1165,9 @@ of the documentation. Prefer it over assumptions or general framework knowledge.
 			if (forward($, model))
 				return;
 
+			// The command is logged before it's executed
+			REVISIONS.log('shell', $, { cmd: model.cmd });
+
 			try {
 				const response = await SHELL(model.cmd, PATH.root());
 				$.callback({ response: response });
@@ -1047,9 +1181,9 @@ of the documentation. Prefer it over assumptions or general framework knowledge.
 	});
 
 	NEWACTION('App_delete', {
-		summary: 'Deletes a file or directory from the project. Use it only when the requested project change requires removing existing content.',
+		summary: 'Deletes a file or directory from the project. Use it only when the requested project change requires removing existing content. Revisions of a deleted file are kept, its last content is in the returned "revision" and "App_restore" returns it.',
 		input: '*path',
-		output: 'path,error:String2,deleted:Boolean',
+		output: 'path,error:String2,deleted:Boolean,revision:Number',
 		internal: RULE,
 		action: async function($, model) {
 
@@ -1066,9 +1200,7 @@ of the documentation. Prefer it over assumptions or general framework knowledge.
 
 			let stat = null;
 
-			const rem = [];
 			const path = PATH.root(model.path);
-			const backup = PATH.root('revisions');
 
 			try {
 				stat = await Total.FsPromises.stat(path);
@@ -1079,48 +1211,42 @@ of the documentation. Prefer it over assumptions or general framework knowledge.
 			}
 
 			if (stat.isDirectory()) {
+				// Revisions are kept: files with revisions are stored before removing when they were changed outside of the tools
 				const prefix = model.path.endsWith('/') ? model.path : (model.path + '/');
-				let is = false;
 				for (const key in REVISIONS.paths) {
 					if (key.startsWith(prefix)) {
-						for (let i = 1; i <= REVISIONS.paths[key]; i++) {
-							try {
-								await Total.FsPromises.unlink(PATH.join(backup, HASH(key, true) + '_' + i + '.rev'));
-							} catch {}
-						}
-						delete REVISIONS.paths[key];
-						is = true;
+						try {
+							const filename = PATH.root(key);
+							await revisionbackup($, key, filename, await Total.FsPromises.stat(filename));
+						} catch {}
 					}
 				}
-				is && REVISIONS.save();
 				await Total.FsPromises.rm(path, { recursive: true });
 				model.deleted = true;
+				REVISIONS.log('delete', $, { path: model.path, directory: true });
 				$.callback(model);
 				return;
 			}
 
-			let rev = REVISIONS.paths[model.path];
-			let bkfilename = PATH.join(backup, HASH(model.path, true) + '_{0}.rev');
-
-			for (let i = 1; i <= rev; i++) {
-				let target = bkfilename.format(i);
-				rem.push(target);
+			// Revisions are kept, the last content of the file is stored as a revision before removing
+			try {
+				model.revision = await revisionbackup($, model.path, path, stat);
+			} catch (e) {
+				// The file is not removed without the backup
+				model.error = e.code;
+				$.callback(model);
+				return;
 			}
 
-			delete REVISIONS.paths[model.path];
-			REVISIONS.save();
-
-			// Remove all revisions
-			rem.wait(function(filename, next) {
-				Total.Fs.unlink(filename, next);
-			}, function() {
-				Total.Fs.unlink(PATH.root(model.path), function(err) {
-					if (err)
-						model.error = 'FILE_NOT_FOUND';
-					else
-						model.deleted = true;
-					$.callback(model);
-				});
+			Total.Fs.unlink(path, function(err) {
+				if (err) {
+					model.error = 'FILE_NOT_FOUND';
+					delete model.revision;
+				} else {
+					model.deleted = true;
+					REVISIONS.log('delete', $, { path: model.path, revision: model.revision });
+				}
+				$.callback(model);
 			});
 		}
 	});
@@ -1205,6 +1331,7 @@ of the documentation. Prefer it over assumptions or general framework knowledge.
 				is && REVISIONS.save();
 				await Total.FsPromises.rename(frompath, topath);
 				model.moved = true;
+				REVISIONS.log('move', $, { from: model.from, to: model.to, directory: true });
 				$.callback(model);
 				return;
 			}
@@ -1238,8 +1365,10 @@ of the documentation. Prefer it over assumptions or general framework knowledge.
 					Total.Fs.rename(PATH.root(model.from), path, function(err) {
 						if (err)
 							model.error = err.code;
-						else
+						else {
 							model.moved = true;
+							REVISIONS.log('move', $, { from: model.from, to: model.to });
+						}
 						$.callback(model);
 					});
 				});
@@ -1256,6 +1385,7 @@ of the documentation. Prefer it over assumptions or general framework knowledge.
 			if (forward($))
 				return;
 
+			REVISIONS.log('restart', $);
 			Total.restart && Total.restart();
 			$.success();
 		}
@@ -1275,8 +1405,10 @@ of the documentation. Prefer it over assumptions or general framework knowledge.
 			Total.Fs.mkdir(PATH.root(model.path), { recursive: true }, function(err) {
 				if (err)
 					model.error = err.code;
-				else
+				else {
 					model.created = true;
+					REVISIONS.log('mkdir', $, { path: model.path });
+				}
 				$.callback(model);
 			});
 		}

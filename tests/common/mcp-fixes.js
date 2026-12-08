@@ -110,13 +110,13 @@ ON('ready', function() {
 					if (write.path !== '/' + name + '/a.txt' || !F.Fs.existsSync(PATH.root(name + '/a.txt')))
 						errors.push('App_write without "/": ' + write.path);
 
-					// App_delete of a file removes its revisions
+					// App_delete of a file keeps its revisions, the file can be restored
 					await ACTION('App_write', { path: '/' + name + '/b.txt', content: 'b' }).promise();
 					var bfile = revfile('/' + name + '/b.txt', 1);
 					var hadb = F.Fs.existsSync(bfile);
-					await ACTION('App_delete', { path: '/' + name + '/b.txt' }).promise();
-					if (!hadb || F.Fs.existsSync(bfile))
-						errors.push('App_delete of a file keeps its revisions');
+					var del = await ACTION('App_delete', { path: '/' + name + '/b.txt' }).promise();
+					if (!hadb || !F.Fs.existsSync(bfile) || del.revision !== 1 || F.Fs.existsSync(PATH.root(name + '/b.txt')))
+						errors.push('App_delete of a file removed its revisions: ' + JSON.stringify(del));
 
 					// App_move of a folder moves the revisions, not those of a folder with a longer name
 					await ACTION('App_write', { path: '/' + name + '-other/c.txt', content: 'c' }).promise();
@@ -127,10 +127,10 @@ ON('ready', function() {
 					if (read.items[1].revision !== 1 || !F.Fs.existsSync(revfile('/' + name + '-other/c.txt', 1)))
 						errors.push('App_move changed the revisions of another folder: ' + JSON.stringify(read.items[1]));
 
-					// App_delete of a folder removes the revisions of its files
+					// App_delete of a folder keeps the revisions of its files
 					await ACTION('App_delete', { path: '/' + name + '-moved' }).promise();
-					if (F.Fs.existsSync(revfile('/' + name + '-moved/a.txt', 1)))
-						errors.push('App_delete of a folder keeps the revisions');
+					if (!F.Fs.existsSync(revfile('/' + name + '-moved/a.txt', 1)) || F.Fs.existsSync(PATH.root(name + '-moved')))
+						errors.push('App_delete of a folder removed the revisions');
 
 					// App_delete of "/" answers with an error
 					var root = await new Promise(function(resolve) {

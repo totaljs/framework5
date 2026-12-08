@@ -238,9 +238,25 @@ ON('ready', function() {
 					var created = F.Fs.existsSync(PATH.root(name));
 					await ACTION('App_write', { path: '/' + name + '/file.txt', content: 'x' }).promise();
 					var read = await ACTION('App_read', { paths: ['/' + name + '/file.txt'] }).promise();
-					remote.proxy({ on: NOOP });
+					// The proxy with a fake connected project "fake"
+					var handlers = {};
+					var sent = [];
+					var project = { ip: '127.0.0.1', query: { id: 'fake' }, send: msg => sent.push(msg) };
+					remote.proxy({ on: (name, fn) => handlers[name] = fn });
 					Total.mcp.refreshforce();
 					var listed = Total.mcp.tools.filter(tool => tool.name.startsWith('App_')).length;
+
+					// The proxy forwards the tool with the name of the user
+					handlers.message(project, { TYPE: 'init' });
+					sent.length = 0;
+					var forwarded = ACTION('App_mkdir', { path: '/x' }, { ip: '10.0.0.5', ua: 'Chrome 120', headers: {} }).config({ id: 'fake' }).user({ id: '1', name: 'Peter' }).promise();
+					await new Promise(resolve => setTimeout(resolve, 50));
+					var msg = sent[0];
+					msg && handlers.message(project, { id: msg.id, output: { path: '/x', created: true } });
+					var output = msg ? await forwarded : null;
+					handlers.close(project);
+					Test.print('remote (MCP proxy): a tool is forwarded with the name, IP address and user-agent of the user', msg && msg.name === 'App_mkdir' && msg.user === 'Peter' && msg.ip === '10.0.0.5' && msg.ua === 'Chrome 120' && msg.input.path === '/x' && output && output.created === true && !F.Fs.existsSync(PATH.root('x')) ? null : 'Unexpected message: ' + JSON.stringify(msg) + ' ' + JSON.stringify(output));
+
 					cleanup();
 					Test.print('remote (MCP tools): App_mkdir, App_read revision and the tools of the proxy', created && read.items[0].revision === 1 && listed === 13 ? null : 'Expected the folder in the project, revision 1 and 13 tools, got ' + created + ', ' + read.items[0].revision + ', ' + listed);
 					resume();
