@@ -45,6 +45,8 @@
 - added `msg.user` (optional) to messages from the MCP proxy to a connected project: the proxy sends the name of the user identified by `Total.mcp.auth` and the project writes it to the log of operations (permissions of the tool are not changed)
 - added the log of operations of the MCP edit tools: `/revisions/revisions.log`, each line is a JSON `{ dt, type, user, ... }` with the operation which changed the project (`write`, `backup`, `delete`, `move`, `mkdir`, `shell`, `restart`)
 - added `msg.ip` and `msg.ua` to messages from the MCP proxy to a connected project (the IP address and the user-agent of the MCP client), they are written to the log of operations
+- fixed the bundle of the framework (`tools/total5.sh`): modules were executed via `with (scope)` which turned off the strict mode, so `this` in prototype methods (`String`, `Number`) was an object instead of a primitive value, e.g. `String.decrypt_uid()` returned `null` always; modules are wrapped like CommonJS modules in Node.js now
+- fixed `U.decrypt_uid()` with a `String` object
 
 ========================
 0.0.20

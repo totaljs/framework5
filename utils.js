@@ -4161,6 +4161,10 @@ exports.encrypt_uid = function(val, key) {
 };
 
 exports.decrypt_uid = function(val, key) {
+
+	// A String object (e.g. "this" of a prototype method in a non-strict code) can't be compared with "==="
+	val = val + '';
+
 	var num = val[0] === 'n';
 	var raw = val.substring(val.indexOf('x', 1) + 1);
 

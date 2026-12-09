@@ -155,18 +155,13 @@ ${moduleEntries.join(',\n')}
 
 \t\tCACHE[bundled] = localModule;
 
-\t\tconst scope = Object.create(globalThis);
-\t\tscope.require = createRequire(bundled);
-\t\tscope.module = localModule;
-\t\tscope.exports = localModule.exports;
-\t\tscope.__filename = filename;
-\t\tscope.__dirname = Path.dirname(filename);
-
+\t\t// The module is wrapped like a CommonJS module in Node.js: "with (scope)" can't be used because it turns off
+\t\t// the strict mode of the module ("this" in methods of String/Number prototypes was an object instead of a primitive value)
 \t\tlet executor = EXECUTORS[bundled];
 \t\tif (!executor)
-\t\t\texecutor = EXECUTORS[bundled] = new Function('scope', 'with (scope) {\\n' + MODULES[bundled] + '\\n}');
+\t\t\texecutor = EXECUTORS[bundled] = new Function('exports', 'require', 'module', '__filename', '__dirname', MODULES[bundled] + '\\n');
 
-\t\texecutor(scope);
+\t\texecutor.call(localModule.exports, localModule.exports, createRequire(bundled), localModule, filename, Path.dirname(filename));
 \t\tlocalModule.loaded = true;
 \t\treturn localModule.exports;
 \t}
