@@ -15,9 +15,6 @@ const Path = require('node:path');
 const root = Path.resolve(process.argv[2]);
 const output = Path.resolve(process.argv[3]);
 const outputName = Path.basename(output);
-const errorHtml = Fs.readFileSync(Path.join(root, 'error.html'), 'utf8').replace(/\r\n/g, '\n');
-const inlineErrorHtmlExpr = JSON.stringify(errorHtml);
-
 const files = Fs.readdirSync(root, { withFileTypes: true })
 	.filter(item => item.isFile() && item.name.endsWith('.js') && item.name !== outputName && item.name !== 'total5.js')
 	.map(item => item.name)
@@ -29,10 +26,8 @@ if (!files.length)
 if (!files.includes('index.js'))
 	throw new Error('Missing root entry file: index.js');
 
-const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // "flow-flowstream.js" must contain this flag in the condition which runs the worker/fork (the bundle sets it)
 const flowstreamFlag = "|| global.__TOTAL5_BUNDLE_FLOWSTREAM__) {";
-const errorHtmlReadExpr = "F.Fs.readFileSync(F.Path.join(F.config.$total5, 'error.html'), 'utf8')";
 
 const moduleEntries = [];
 
@@ -44,10 +39,6 @@ for (const file of files) {
 	if (file === 'flow-flowstream.js') {
 		if (!source.includes(flowstreamFlag))
 			throw new Error('flow-flowstream.js: missing the condition with "global.__TOTAL5_BUNDLE_FLOWSTREAM__"');
-	} else if (file === 'controller.js') {
-		if (!source.includes(errorHtmlReadExpr))
-			throw new Error('controller.js: missing the expression which reads "error.html"');
-		source = source.replace(new RegExp(escapeRegExp(errorHtmlReadExpr), 'g'), inlineErrorHtmlExpr);
 	}
 
 	moduleEntries.push(`\t\t'/${file}': ${JSON.stringify(source)}`);

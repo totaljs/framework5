@@ -55,6 +55,8 @@
 - added `total5.md` (the Total.js 5 cookbook) to the npm package, the pipeline (`pipeline.js`) reads the cookbook for the tool `Pipeline_docs` from this file and doesn't download it from the internet
 - improved `/.pipeline/changelog.log` of the pipeline (`pipeline.js`): a shell command with more lines is written in own indented lines, Base64 values of a command (`echo <base64> | base64 -d | bash`) are decoded, the limit of a command is 8000 characters and each line contains the duration and the result (`OK` or `ERROR`)
 - added `F.pipeline([url], [dir])`, it loads the pipeline (`pipeline.js`) on demand, connects the directory when `url` is defined and returns the module; it works in the bundled (single-file) version of the framework, where `require('total5/pipeline')` is not available
+- improved the error page and the page of the paused server: the templates are a part of the code (`controller.js`) and the files `error.html` and `pause.html` are removed, so a framework copied without `.html` files doesn't end errors with the exception `ENOENT`
+- fixed the page of the paused server (`PAUSESERVER()`) in the bundled (single-file) version of the framework, the file `pause.html` wasn't a part of the bundle
 
 ========================
 0.0.20

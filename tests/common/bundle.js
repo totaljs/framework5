@@ -44,8 +44,20 @@ ACTION('Bundle/test', { name: 'total' }).callback(function(err, response) {
 	// FlowStream in the main thread, in a worker thread and in a fork
 	require(${JSON.stringify(Path.join(__dirname, 'flowstream-helper.js'))}).run(function(response) {
 		output.flowstream = response;
-		console.log('RESULT' + JSON.stringify(output));
-		process.exit(0);
+		// Templates of error pages are a part of the code (controller.js)
+		var request = (url, callback) => REQUEST({ method: 'GET', url: 'http://127.0.0.1:8516' + url, callback: (err, res) => callback((res ? res.status : 0) + ':' + (res && res.body ? res.body + '' : err)) });
+		F.http({ load: 'none', port: 8516 });
+		ON('ready', function() {
+			request('/missing/', function(response) {
+				output.errorpage = response;
+				PAUSESERVER('Updating');
+				request('/', function(response) {
+					output.pausepage = response;
+					console.log('RESULT' + JSON.stringify(output));
+					process.exit(0);
+				});
+			});
+		});
 	});
 });
 `);
@@ -83,6 +95,8 @@ ON('ready', function() {
 		Test.print('U.decrypt_uid() with a String object', result.object === 'JbztLD1cW61f' ? null : JSON.stringify(result));
 		Test.print('Actions and String.parseJSON() in the bundle', result.action === 'TOTAL' && result.parsejson === true ? null : JSON.stringify(result));
 
+		Test.print('The error page in the bundle', typeof(result.errorpage) === 'string' && result.errorpage.substring(0, 4) === '404:' && result.errorpage.indexOf('class="table"') !== -1 && result.errorpage.indexOf('<b>404</b>') !== -1 ? null : (result.errorpage + '').substring(0, 300));
+		Test.print('The pause page in the bundle', typeof(result.pausepage) === 'string' && result.pausepage.substring(0, 4) === '503:' && result.pausepage.indexOf('Updating') !== -1 && result.pausepage.indexOf('<style') !== -1 ? null : (result.pausepage + '').substring(0, 300));
 		Test.print('F.pipeline() in the bundle', result.pipeline === 'function,function,function,true' ? null : JSON.stringify(result.pipeline));
 
 		// The pipeline is loaded when it's called

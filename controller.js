@@ -22,6 +22,128 @@ const GZIP_STREAM = { memLevel: 1 };
 
 const NOCACHE = 'private, no-cache, no-store, max-age=0';
 
+// Templates of the framework (views), they are a part of the code, so the framework doesn't need additional files
+
+// The error page, model: { code: Number, status: String, error: String }
+const TEMPLATE_ERROR = `<!DOCTYPE html>
+<html>
+<head>
+	<title>@{model.status}</title>
+	<meta charset="utf-8" />
+	<meta name="format-detection" content="telephone=no" />
+	<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+	<meta name="robots" content="all,follow" />
+	<style type="text/css">
+
+		/*auto*/
+		html,body { height: 100%; width: 100%; overflow: hidden; font-family: Arial; font-smoothing:antialiased; background-color: white; margin: 0; padding: 0; color: black; }
+		.table { display: table; width: 100%; height: 100%; table-layout: fixed; }
+		.body { padding: 20px; }
+		.cell { display: table-cell; vertical-align: middle; text-align: center; width: 100%; height: 100%; font-size: 30px; }
+		.cell b { font-size: 60px; background-color: #000; border-bottom: 5px solid #D0D0D0; color: #FFF; position: relative; display: inline-block; padding: 10px 15px; border-radius: 10px; margin-bottom: 20px; animation: anim 0.5s forwards 2s; }
+		.error { font-size: 11px; color: gray; width: 90%; max-width: 800px; margin: 20px auto; background-color: #F0F0F0; padding: 10px; border-radius: 2px; text-align: left; font-family: monospace; overflow: auto; }
+		#url { font-size: 12px; color: gray; margin: 5px 0; }
+
+		@keyframes anim {
+			0% { transform: rotate(0deg); }
+			50% { transform: rotate(-3deg) scale(1.3); }
+			100% { transform: rotate(5deg) scale(1); }
+		}
+
+		@media(max-width: 768px) {
+			.cell b { margin-bottom: 10px; }
+			.cell { font-size: 25px; }
+		}
+	</style>
+</head>
+<body>
+	<div class="table">
+		<div class="cell">
+			<div class="body">
+				<b>@{model.code}</b>
+				<div class="status">@{model.status}</div>
+				<div id="url"></div>
+				@{if model.error}<div class="error">@{model.error.replace(/\\n/g, '<br>')}</div>@{fi}
+			</div>
+		</div>
+	</div>
+
+	<script>
+		document.getElementById('url').innerHTML = location.href;
+	</script>
+
+</body>
+</html>`;
+
+// The page of the paused server (PAUSESERVER()), model: [String]
+const TEMPLATE_PAUSE = `<!DOCTYPE html>
+<html>
+<head>
+	<title>Please wait</title>
+	<meta charset="utf-8" />
+	<meta name="format-detection" content="telephone=no" />
+	<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+	<meta name="robots" content="all,follow" />
+	<style type="text/css">
+		/*auto*/
+		html,body { font: normal normal 14px Arial; background-color: white; height: 100%; margin: 0; padding: 0; font-smoothing: antialiased; }
+		.table { display: table; width: 100%; height: 100%}
+		.cell { display:table-cell;vertical-align:middle;text-align:center}
+		table { max-width: 300px; margin: 20px auto; width: 100%; border:1px solid #E0E0E0; border-collapse: collapse; font-size: 12px; }
+		table td { border: 1px solid #E0E0E0; padding: 6px 8px; text-align: center; }
+		table td:first-child { text-align: left; width: 85%; }
+		.anim { animation: anim 2s infinite; }
+		.text { color: #A0A0A0; font-size: 10px; margin-bottom: 3px; }
+		#time { font-size: 60px; font-weight: bold; margin-bottom: 10px; background-color: #000; color: #FFF; padding: 8px 15px; min-width: 70px; text-align: center; border-radius: 10px; position: relative; display: inline-block; border-bottom: 5px solid #D0D0D0; }
+
+		@keyframes anim {
+			0% { transform:scale(1); }
+			50%{ transform:scale(1.5) rotate(180deg); color:gray }
+			100%{ transform:scale(1); }
+		}
+	</style>
+</head>
+<body>
+
+	<div class="table">
+		<div class="cell">
+			<div id="time">10</div>
+			<div class="text">Please wait</div>
+			<div>
+				<b>Application is starting &hellip;</b>
+			</div>
+			<table>
+				@{foreach m in model}
+					<tr>
+						<td>@{m}</td>
+						<td class="anim">&#10711;</td>
+					</tr>
+				@{end}
+			</table>
+		</div>
+	</div>
+
+	<script>
+		var counter = 10;
+
+		setInterval(function() {
+
+			if (counter < 0)
+				return;
+
+			if (counter === 0)
+				window.location.reload();
+			else
+				time.innerHTML = counter + '';
+
+			counter--;
+
+		}, 1000);
+	</script>
+
+</body>
+</html>`;
+
 function Controller(req, res) {
 
 	var ctrl = this;
@@ -490,7 +612,7 @@ Controller.prototype.fallback = function(code, err) {
 			ctrl.response.status = 503;
 			if (!view) {
 				F.temporary.views.$pause = view = new F.TViewEngine.View();
-				view.compiled = F.TViewEngine.compile('$pause', F.Fs.readFileSync(F.Path.join(F.config.$total5, 'pause.html'), 'utf8'), false);
+				view.compiled = F.TViewEngine.compile('$pause', TEMPLATE_PAUSE, false);
 			}
 			view.model = F.paused;
 		} else {
@@ -498,7 +620,7 @@ Controller.prototype.fallback = function(code, err) {
 			view = F.temporary.views.$error;
 			if (!view) {
 				F.temporary.views.$error = view = new F.TViewEngine.View();
-				view.compiled = F.TViewEngine.compile('$error', F.Fs.readFileSync(F.Path.join(F.config.$total5, 'error.html'), 'utf8'), false);
+				view.compiled = F.TViewEngine.compile('$error', TEMPLATE_ERROR, false);
 			}
 			view.model = { code: code, status: F.TUtils.httpstatus(code), error: err ? (DEBUG ? err.toString() : '') : '' };
 		}

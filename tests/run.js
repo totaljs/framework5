@@ -50,6 +50,7 @@ tests.push('common/websocket-close.js');
 tests.push('common/bundle.js');
 tests.push('common/tangular.js');
 tests.push('common/flowstream.js');
+tests.push('common/templates.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');
