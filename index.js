@@ -2878,7 +2878,9 @@ F.htmlmail = function(email, subject, body, language, callback) {
 };
 
 F.remote = function(url, dir) {
-	require('./remote').edit(url, dir);
+	const remote = require('./remote');
+	url && remote.edit(url, dir);
+	return remote;
 };
 
 // The pipeline (pipeline.js) is loaded when the method is called for the first time
@@ -2888,6 +2890,7 @@ F.remote = function(url, dir) {
 F.pipeline = function(url, dir) {
 	const pipeline = require('./pipeline');
 	url && pipeline.connect(url, dir);
+	return pipeline;
 };
 
 F.readfile = function(path, type = null) {
