@@ -51,6 +51,9 @@
 - fixed FlowStream in the bundle of the framework: a FlowStream in a worker thread or in a fork didn't start (the worker ended immediately and it was restarted again and again), the bundler didn't find the condition which runs the worker after its change in the source; the condition is part of the source now and the build fails when an expected part of the source is missing
 - fixed an exception in FlowStream when it was destroyed twice
 - added tests of FlowStream (the main thread, a worker thread and a fork, with the sources and with the bundle)
+- added the command `pipeline <url> [dir]` to the `total5` binary, it connects the directory to the pipeline (`pipeline.js`) like `node pipeline.js <url> [dir]`, e.g. `total5 pipeline "https://yourmcpserver.com/?id=name" /www/` (the directory is optional, default: the current directory)
+- added `total5.md` (the Total.js 5 cookbook) to the npm package, the pipeline (`pipeline.js`) reads the cookbook for the tool `Pipeline_docs` from this file and doesn't download it from the internet
+- improved `/.pipeline/changelog.log` of the pipeline (`pipeline.js`): a shell command with more lines is written in own indented lines, Base64 values of a command (`echo <base64> | base64 -d | bash`) are decoded, the limit of a command is 8000 characters and each line contains the duration and the result (`OK` or `ERROR`)
 
 ========================
 0.0.20

@@ -5,6 +5,7 @@ tests/
 test/
 *.markdown
 *.md
+!total5.md
 .editorconfig
 .gitingore
 .git*
