@@ -2886,7 +2886,8 @@ F.remote = function(url, dir) {
 // F.pipeline() returns the module: .connect(url, [dir]), .proxy(socket), .tools()
 // It works in the bundled version of the framework too, where "require('total5/pipeline')" is not available
 F.pipeline = function(url, dir) {
-	require('./pipeline').connect(url, dir);
+	const pipeline = require('./pipeline');
+	url && pipeline.connect(url, dir);
 };
 
 F.readfile = function(path, type = null) {
