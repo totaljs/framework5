@@ -6,7 +6,7 @@
 	var Tangular = {};
 	var Thelpers = Tangular.helpers = {};
 
-	Tangular.version = 'v5.0.6';
+	Tangular.version = 'v5.0.7';
 	Tangular.cache = {};
 
 	W.Ta = W.Tangular = Tangular;
@@ -16,8 +16,10 @@
 	var SKIP = { 'null': true, 'undefined': true, 'true': true, 'false': true, 'Object': 1, 'String': 1, 'Number': 1, 'Boolean': 1, 'Date': 1, 'Array': 1, 'window': 1, 'global': 1, 'arguments': 1, 'eval': 1, 'Function': 1, 'function': 1, 'var': 1, 'let': 1, 'const': 1, 'delete': 1, 'typeof': 1, 'instanceof': 1, 'new': 1, 'in': 1, 'void': 1, 'this': 1, 'NaN': 1, 'Infinity': 1, 'Math': 1, 'JSON': 1, 'RegExp': 1, 'parseInt': 1, 'parseFloat': 1, 'isNaN': 1, 'isFinite': 1, 'encodeURIComponent': 1, 'decodeURIComponent': 1, '$index': 1 };
 	var REG_CMDFIND = /\{\{.*?\}\}/g;
 	var REG_CMDCLEAN = /\{\{|\}\}/g;
-	var REG_ENCODE = /[<>&"']/g;
-	var REG_ENCODETEST = /[<>&"']/;
+	// An apostrophe is not encoded: templates are used for generating of a code too (e.g. Flow components)
+	// and encoding of "'" to "&#39;" broke them
+	var REG_ENCODE = /[<>&"]/g;
+	var REG_ENCODETEST = /[<>&"]/;
 	var REG_TRIM = /\n$/g;
 	var REG_ESCAPE = /[.*+?^${}()|[\]\\]/g;
 
@@ -479,7 +481,6 @@
 			case '<': return '&lt;';
 			case '>': return '&gt;';
 			case '"': return '&quot;';
-			case '\'': return '&#39;';
 		}
 		return c;
 	}

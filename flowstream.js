@@ -757,6 +757,10 @@ FP.register = function(name, declaration, config, callback, extend) {
 FP.destroy = function() {
 	var self = this;
 
+	// The FlowStream is destroyed already
+	if (!self.meta)
+		return;
+
 	clearInterval(self.$interval);
 	self.$interval = null;
 

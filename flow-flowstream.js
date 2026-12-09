@@ -3496,7 +3496,8 @@ function makeunixsocket(id) {
 	return F.isWindows ? ('\\\\?\\pipe\\flowstream' + F.directory.makeid() + id + Date.now().toString(36)) : (F.Path.join(F.Os.tmpdir(), 'flowstream_' + F.directory.makeid() + '_' + id + '_' + Date.now().toString(36) + '.socket'));
 }
 
-if (process.argv[1] && process.argv[1].endsWith('flow-flowstream.js')) {
+// The framework bundle (tools/total5.sh) runs this module in a worker/fork from its own file, so it sets the global flag
+if ((process.argv[1] && process.argv[1].endsWith('flow-flowstream.js')) || global.__TOTAL5_BUNDLE_FLOWSTREAM__) {
 
 	isFLOWSTREAMWORKER = W.workerData || process.argv.includes('--fork') ? true : false;
 

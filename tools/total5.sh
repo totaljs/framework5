@@ -30,8 +30,8 @@ if (!files.includes('index.js'))
 	throw new Error('Missing root entry file: index.js');
 
 const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const flowstreamGuard = "if (process.argv[1].endsWith('flow-flowstream.js')) {";
-const flowstreamReplacement = "if ((process.argv[1] && process.argv[1].endsWith('flow-flowstream.js')) || global.__TOTAL5_BUNDLE_FLOWSTREAM__) {";
+// "flow-flowstream.js" must contain this flag in the condition which runs the worker/fork (the bundle sets it)
+const flowstreamFlag = "|| global.__TOTAL5_BUNDLE_FLOWSTREAM__) {";
 const errorHtmlReadExpr = "F.Fs.readFileSync(F.Path.join(F.config.$total5, 'error.html'), 'utf8')";
 
 const moduleEntries = [];
@@ -39,10 +39,16 @@ const moduleEntries = [];
 for (const file of files) {
 	let source = Fs.readFileSync(Path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
 
-	if (file === 'flow-flowstream.js')
-		source = source.replace(new RegExp(escapeRegExp(flowstreamGuard), 'g'), flowstreamReplacement);
-	else if (file === 'controller.js')
+	// The build fails when an expected part of the source is missing: a silent skip made a broken bundle
+	// (FlowStream in a worker/fork didn't start)
+	if (file === 'flow-flowstream.js') {
+		if (!source.includes(flowstreamFlag))
+			throw new Error('flow-flowstream.js: missing the condition with "global.__TOTAL5_BUNDLE_FLOWSTREAM__"');
+	} else if (file === 'controller.js') {
+		if (!source.includes(errorHtmlReadExpr))
+			throw new Error('controller.js: missing the expression which reads "error.html"');
 		source = source.replace(new RegExp(escapeRegExp(errorHtmlReadExpr), 'g'), inlineErrorHtmlExpr);
+	}
 
 	moduleEntries.push(`\t\t'/${file}': ${JSON.stringify(source)}`);
 }

@@ -48,6 +48,8 @@ tests.push('common/actions-input.js');
 tests.push('common/actions-output.js');
 tests.push('common/websocket-close.js');
 tests.push('common/bundle.js');
+tests.push('common/tangular.js');
+tests.push('common/flowstream.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');

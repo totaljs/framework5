@@ -47,6 +47,10 @@
 - added `msg.ip` and `msg.ua` to messages from the MCP proxy to a connected project (the IP address and the user-agent of the MCP client), they are written to the log of operations
 - fixed the bundle of the framework (`tools/total5.sh`): modules were executed via `with (scope)` which turned off the strict mode, so `this` in prototype methods (`String`, `Number`) was an object instead of a primitive value, e.g. `String.decrypt_uid()` returned `null` always; modules are wrapped like CommonJS modules in Node.js now
 - fixed `U.decrypt_uid()` with a `String` object
+- fixed Tangular (`v5.0.7`): an apostrophe is not encoded to `&#39;` again (the change from `v5.0.6`), it broke templates which generate a code, e.g. `exports.inputs = [{{ inputs }}];` in Flow components
+- fixed FlowStream in the bundle of the framework: a FlowStream in a worker thread or in a fork didn't start (the worker ended immediately and it was restarted again and again), the bundler didn't find the condition which runs the worker after its change in the source; the condition is part of the source now and the build fails when an expected part of the source is missing
+- fixed an exception in FlowStream when it was destroyed twice
+- added tests of FlowStream (the main thread, a worker thread and a fork, with the sources and with the bundle)
 
 ========================
 0.0.20

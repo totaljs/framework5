@@ -38,12 +38,16 @@ output.parsejson = '"2024-01-01T00:00:00.000Z"'.parseJSON(true) instanceof Date;
 NEWACTION('Bundle/test', { input: '*name:String', action: ($, model) => $.callback(model.name.toUpperCase()) });
 ACTION('Bundle/test', { name: 'total' }).callback(function(err, response) {
 	output.action = response;
-	console.log('RESULT' + JSON.stringify(output));
-	process.exit(0);
+	// FlowStream in the main thread, in a worker thread and in a fork
+	require(${JSON.stringify(Path.join(__dirname, 'flowstream-helper.js'))}).run(function(response) {
+		output.flowstream = response;
+		console.log('RESULT' + JSON.stringify(output));
+		process.exit(0);
+	});
 });
 `);
 
-	var child = Child.spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8', timeout: 20000 });
+	var child = Child.spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8', timeout: 60000 });
 	var index = (child.stdout || '').indexOf('RESULT');
 	if (index !== -1)
 		result = JSON.parse(child.stdout.substring(index + 6).split('\n')[0]);
@@ -75,6 +79,13 @@ ON('ready', function() {
 		Test.print('String.decrypt_uid() in the bundle', result.decrypt === 'JbztLD1cW61f' && result.decryptnumber === '123456' ? null : JSON.stringify(result));
 		Test.print('U.decrypt_uid() with a String object', result.object === 'JbztLD1cW61f' ? null : JSON.stringify(result));
 		Test.print('Actions and String.parseJSON() in the bundle', result.action === 'TOTAL' && result.parsejson === true ? null : JSON.stringify(result));
+
+		// FlowStream in the bundle: a worker thread and a fork are started from the file of the bundle
+		var Helper = require('./flowstream-helper');
+		var flowstream = result.flowstream || {};
+		Test.print('FlowStream in the bundle: the main thread', Helper.check(flowstream.thread));
+		Test.print('FlowStream in the bundle: a worker thread', Helper.check(flowstream.worker));
+		Test.print('FlowStream in the bundle: a fork', Helper.check(flowstream.fork));
 
 		var key = 'RcuJuoHcMaxtpMx';
 		Test.print('U.decrypt_uid() with a String object (sources)', U.decrypt_uid(new String('JbztLD1cW61f'.encrypt_uid(key)), key) === 'JbztLD1cW61f' ? null : 'Unexpected value');
