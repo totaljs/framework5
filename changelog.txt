@@ -54,6 +54,7 @@
 - added the command `pipeline <url> [dir]` to the `total5` binary, it connects the directory to the pipeline (`pipeline.js`) like `node pipeline.js <url> [dir]`, e.g. `total5 pipeline "https://yourmcpserver.com/?id=name" /www/` (the directory is optional, default: the current directory)
 - added `total5.md` (the Total.js 5 cookbook) to the npm package, the pipeline (`pipeline.js`) reads the cookbook for the tool `Pipeline_docs` from this file and doesn't download it from the internet
 - improved `/.pipeline/changelog.log` of the pipeline (`pipeline.js`): a shell command with more lines is written in own indented lines, Base64 values of a command (`echo <base64> | base64 -d | bash`) are decoded, the limit of a command is 8000 characters and each line contains the duration and the result (`OK` or `ERROR`)
+- added `F.pipeline([url], [dir])`, it loads the pipeline (`pipeline.js`) on demand, connects the directory when `url` is defined and returns the module; it works in the bundled (single-file) version of the framework, where `require('total5/pipeline')` is not available
 
 ========================
 0.0.20

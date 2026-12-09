@@ -2881,6 +2881,14 @@ F.remote = function(url, dir) {
 	require('./remote').edit(url, dir);
 };
 
+// The pipeline (pipeline.js) is loaded when the method is called for the first time
+// F.pipeline(url, [dir]) connects the directory to the pipeline (the MCP proxy)
+// F.pipeline() returns the module: .connect(url, [dir]), .proxy(socket), .tools()
+// It works in the bundled version of the framework too, where "require('total5/pipeline')" is not available
+F.pipeline = function(url, dir) {
+	require('./pipeline').connect(url, dir);
+};
+
 F.readfile = function(path, type = null) {
 
 	// @type {utf8|ascii|datauri|base64}

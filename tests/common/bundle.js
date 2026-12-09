@@ -35,6 +35,9 @@ output.decrypt = encrypted.decrypt_uid(key);
 output.decryptnumber = (123456).toString().encrypt_uid(key).decrypt_uid(key);
 output.object = U.decrypt_uid(new String(encrypted), key);
 output.parsejson = '"2024-01-01T00:00:00.000Z"'.parseJSON(true) instanceof Date;
+// The pipeline is a part of the bundle, it's loaded by the method
+var pipeline = F.pipeline();
+output.pipeline = typeof(pipeline.connect) + ',' + typeof(pipeline.proxy) + ',' + typeof(pipeline.tools) + ',' + (F.pipeline() === pipeline);
 NEWACTION('Bundle/test', { input: '*name:String', action: ($, model) => $.callback(model.name.toUpperCase()) });
 ACTION('Bundle/test', { name: 'total' }).callback(function(err, response) {
 	output.action = response;
@@ -79,6 +82,14 @@ ON('ready', function() {
 		Test.print('String.decrypt_uid() in the bundle', result.decrypt === 'JbztLD1cW61f' && result.decryptnumber === '123456' ? null : JSON.stringify(result));
 		Test.print('U.decrypt_uid() with a String object', result.object === 'JbztLD1cW61f' ? null : JSON.stringify(result));
 		Test.print('Actions and String.parseJSON() in the bundle', result.action === 'TOTAL' && result.parsejson === true ? null : JSON.stringify(result));
+
+		Test.print('F.pipeline() in the bundle', result.pipeline === 'function,function,function,true' ? null : JSON.stringify(result.pipeline));
+
+		// The pipeline is loaded when it's called
+		var pipelinefile = require.resolve('../../pipeline');
+		var notloaded = !require.cache[pipelinefile];
+		var pipeline = F.pipeline();
+		Test.print('F.pipeline() loads the module on demand (sources)', notloaded && !!require.cache[pipelinefile] && typeof(pipeline.connect) === 'function' ? null : 'Unexpected state');
 
 		// FlowStream in the bundle: a worker thread and a fork are started from the file of the bundle
 		var Helper = require('./flowstream-helper');

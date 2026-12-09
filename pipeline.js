@@ -3,6 +3,10 @@
 // The MIT License
 // Copyright 2026 (c) Peter Širka <petersirka@gmail.com> | Total.js
 
+// Usage (the framework, it loads this module when it's called, it works in the bundled version too):
+// F.pipeline(url, [dir]);                      connects the directory
+// F.pipeline().proxy(socket);                  returns the module
+//
 // Usage (CLI):
 // total5 pipeline <url> [dir]
 // node pipeline.js <url> [dir]
