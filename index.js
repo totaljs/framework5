@@ -714,6 +714,8 @@ F.translate = function(language, value) {
 			break;
 
 		var counter = 0;
+		var closed = false;
+
 		for (let i = index + 2; i < value.length; i++) {
 
 			var c = value[i];
@@ -732,9 +734,14 @@ F.translate = function(language, value) {
 				var translated = F.resource(language, 'T' + translate.hash(true).toString(36));
 				value = value.replaceAll(text, translated || translate);
 				index += translated.length - 2;
+				closed = true;
 				break;
 			}
 		}
+
+		// "@(" without ")" is kept as it is (the loop was endless)
+		if (!closed)
+			break;
 	}
 
 	return value;

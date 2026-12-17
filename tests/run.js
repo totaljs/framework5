@@ -51,6 +51,7 @@ tests.push('common/bundle.js');
 tests.push('common/tangular.js');
 tests.push('common/flowstream.js');
 tests.push('common/templates.js');
+tests.push('common/translate.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');

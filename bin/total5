@@ -78,6 +78,8 @@ FUNC.translate = function(filename) {
 				break;
 
 			var counter = 0;
+			var closed = false;
+
 			for (let i = index + 2; i < value.length; i++) {
 
 				var c = value[i];
@@ -96,9 +98,14 @@ FUNC.translate = function(filename) {
 					let key = 'T' + translate.hash(true).toString(36);
 					dictionary[key] = translate;
 					index += text.length - 2;
+					closed = true;
 					break;
 				}
 			}
+
+			// "@(" without ")" is skipped (the loop was endless)
+			if (!closed)
+				break;
 		}
 
 		return dictionary;
