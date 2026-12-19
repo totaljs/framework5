@@ -534,7 +534,7 @@ function remove($, model) {
 
 function info($, model) {
 	const filename = F.Path.normalize(makepath(model.path));
-	F.Fs.lstat(filename, $.callback);
+	F.Fs.lstat(filename, $.callback());
 }
 
 function download($, model) {

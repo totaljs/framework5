@@ -418,7 +418,8 @@ ImageProto.identify = function(callback) {
 		}
 
 		var arr = stdout.split(' ');
-		var size = arr[2].split('x');
+		// GraphicsMagick prints the size with the offset: 800x600+0+0
+		var size = arr[2].split(/[x+]/);
 		var obj = { type: arr[1], width: F.TUtils.parseInt(size[0]), height: F.TUtils.parseInt(size[1]) };
 		callback(null, obj);
 	});
