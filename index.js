@@ -379,7 +379,7 @@ function unlink(arr, callback) {
 	CONF.$ip = '0.0.0.0';
 	CONF.$unixsocket = '';
 	CONF.$script = 'runtime.js'; // a filename (relative to the root of the app) of the one-way runtime script, an empty value disables it
-	CONF.$timezone = 'utc';
+	CONF.$timezone = 'UTC'; // uppercase: Bun does not accept "utc" in TZ
 	CONF.$insecure = false;
 	CONF.$performance = false;
 	CONF.$filtererrors = true;
@@ -609,7 +609,7 @@ F.loadconfig = function(value) {
 				cfg[key] = +val;
 				break;
 			case '$timezone':
-				process.env.TZ = val;
+				process.env.TZ = val.toLowerCase() === 'utc' ? 'UTC' : val;
 				break;
 			case '$httpfiles':
 				tmp = val.split(',').trim();
@@ -1202,9 +1202,7 @@ F.console = function() {
 		return;
 
 	let memory = process.memoryUsage();
-	let nodemodules = require.resolve('./index');
-
-	nodemodules = F.Path.dirname(nodemodules);
+	let nodemodules = __dirname;
 
 	print('====================================================');
 	print('PID           : ' + process.pid);
@@ -2823,9 +2821,11 @@ F.dir = function(val) {
 F.run = function(opt) {
 	if (!opt)
 		opt = {};
-	var type = opt.watcher === false ? 'release' : 'debug';
+	// A binary of "bun build --compile" can't fork itself as a script, so it runs without the watcher
+	var release = opt.watcher === false || (/^(\/\$bunfs\/|[A-Z]:[\\/]~BUN[\\/])/).test(process.argv[1] || '');
 	opt.watcher = false;
-	require('./' + type)(opt);
+	// Static requires, so bundlers (e.g. "bun build --compile") include both files
+	(release ? require('./release') : require('./debug'))(opt);
 };
 
 F.logmail = function(email, subject, body, callback) {
@@ -3130,7 +3130,7 @@ process.on('message', function(msg, h) {
 	F.isWindows = F.Os.platform().substring(0, 3).toLowerCase() === 'win';
 	F.stamp = Date.now().toString(36);
 
-	F.config.$total5 = F.Path.dirname(require.resolve('./index'));
+	F.config.$total5 = __dirname;
 
 	F.cache = require('./cache');
 	F.TImages = require('./images');

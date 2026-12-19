@@ -16,7 +16,8 @@ var TIMEOUTS = {};
 
 exports.http = function(opt) {
 
-	process.env.TZ = (opt ? opt.tz : '') || 'utc';
+	var tz = (opt ? opt.tz : '') || 'UTC';
+	process.env.TZ = tz.toLowerCase() === 'utc' ? 'UTC' : tz; // Bun does not accept "utc" in TZ
 
 	// Fork will obtain options automatically via event
 	if (F.Cluster.isPrimary) {
