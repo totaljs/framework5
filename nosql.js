@@ -43,14 +43,26 @@ function readhints(filters) {
 	return builders.length ? { keys: keys, builders: builders } : null;
 }
 
+// The position of a field in the line, after "from". The key is the name with '":' after it and the quote before
+// the name is checked here: a search for a text that starts with a quote is much slower in V8.
+function hintfind(line, key, from) {
+	var index = from;
+	while ((index = line.indexOf(key, index)) !== -1) {
+		if (line.charCodeAt(index - 1) === 34)
+			return index;
+		index += key.length;
+	}
+	return -1;
+}
+
 // The value of a field in the line of a document: null when the field isn't there, a text when it's a text
 // and true when it can't be said without parsing (the field is more than once in the line or it's not a text)
 function hintvalue(line, key) {
-	var index = line.indexOf(key);
+	var index = hintfind(line, key, 1);
 	if (index === -1)
 		return null;
 	var beg = index + key.length;
-	if (line.charCodeAt(beg) !== 34 || line.indexOf(key, beg) !== -1)
+	if (line.charCodeAt(beg) !== 34 || hintfind(line, key, beg) !== -1)
 		return true;
 	var end = line.indexOf('"', beg + 1);
 	return end === -1 ? true : line.substring(beg + 1, end);

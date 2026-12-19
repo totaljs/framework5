@@ -147,7 +147,7 @@ function makehint(filter) {
 		if (item.type === 'where' && (item.comparer === '==' || item.comparer === '=') && REG_HINTNAME.test(item.name) && typeof(item.value) === 'string' && REG_HINTVALUE.test(item.value)) {
 			if (!hint)
 				hint = [];
-			hint.push({ key: '"' + item.name + '":', value: item.value });
+			hint.push({ key: item.name + '":', value: item.value });
 		}
 	}
 	return hint;
