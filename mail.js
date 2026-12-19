@@ -10,6 +10,12 @@ const REG_NEWLINE = /\n/g;
 const REG_AUTH = /(AUTH LOGIN|AUTH PLAIN|PLAIN LOGIN|XOAUTH2|XOAUTH)/i;
 const REG_TLS = /TLS/;
 const REG_STARTTLS = /STARTTLS/;
+
+// A connection reset by the server. The errors of Bun's TLS have no "stack", so the code and the message are checked too
+function isreset(err) {
+	return err.code === 'ECONNRESET' || ((err.stack || err.message || '') + '').indexOf('ECONNRESET') !== -1;
+}
+
 const ATTACHMENT = { encoding: 'base64' };
 
 var INDEXATTACHMENT = 0;
@@ -254,7 +260,7 @@ Mailer.tls = function(obj, opt) {
 		self.closed = true;
 		self.callback && self.callback(err);
 		self.callback = null;
-		if (obj.try || err.stack.indexOf('ECONNRESET') !== -1)
+		if (obj.try || isreset(err))
 			return;
 		Mailer.$events.error && Mailer.emit('error', err, obj);
 	});
@@ -538,7 +544,7 @@ Mailer.send = function(opt, messages, callback) {
 		obj.callback && obj.callback(err);
 		obj.callback = null;
 
-		if (obj.try || err.stack.indexOf('ECONNRESET') !== -1)
+		if (obj.try || isreset(err))
 			return;
 
 		if (!obj.try && !is) {
