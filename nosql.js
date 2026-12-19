@@ -26,6 +26,84 @@ function parsedocs(docs) {
 	return arr;
 }
 
+// The conditions of one reading that can be checked without parsing (see makehint() in nosql-querybuilder.js),
+// or null when one of the queries can match any line
+function readhints(filters) {
+	var keys = [];
+	var builders = [];
+	for (var builder of filters.builders) {
+		if (!builder.hint)
+			return null;
+		builders.push(builder.hint);
+		for (var cond of builder.hint) {
+			if (!keys.includes(cond.key))
+				keys.push(cond.key);
+		}
+	}
+	return builders.length ? { keys: keys, builders: builders } : null;
+}
+
+// The value of a field in the line of a document: null when the field isn't there, a text when it's a text
+// and true when it can't be said without parsing (the field is more than once in the line or it's not a text)
+function hintvalue(line, key) {
+	var index = line.indexOf(key);
+	if (index === -1)
+		return null;
+	var beg = index + key.length;
+	if (line.charCodeAt(beg) !== 34 || line.indexOf(key, beg) !== -1)
+		return true;
+	var end = line.indexOf('"', beg + 1);
+	return end === -1 ? true : line.substring(beg + 1, end);
+}
+
+// Joins the lines that can match at least one query, the other lines are only counted (they are scanned, not parsed).
+// Each field is looked up once per line, whatever the number of queries in the reading.
+function hintdocs(lines, hints, filters) {
+
+	var docs = '';
+	var skipped = 0;
+	var values = {};
+
+	for (var line of lines) {
+
+		// "\u0041" is "A" in JSON: a line with such escapes is always parsed
+		var is = line.includes('\\u');
+
+		if (!is) {
+
+			for (var key of hints.keys)
+				values[key] = hintvalue(line, key);
+
+			for (var i = 0; !is && i < hints.builders.length; i++) {
+				var all = true;
+				for (var cond of hints.builders[i]) {
+					var value = values[cond.key];
+					if (value !== true && value !== cond.value) {
+						all = false;
+						break;
+					}
+				}
+				is = all;
+			}
+		}
+
+		if (is)
+			docs += (docs ? ',' : '') + line;
+		else
+			skipped++;
+	}
+
+	if (skipped) {
+		filters.total += skipped;
+		for (var builder of filters.builders) {
+			if (!builder.canceled)
+				builder.scanned += skipped;
+		}
+	}
+
+	return docs;
+}
+
 function isdate(val) {
 	var length = val.length;
 	return length > 19 && val.charCodeAt(length - 1) === 90 && val.charCodeAt(10) === 84 && val.charCodeAt(4) === 45 && val.charCodeAt(7) === 45 && REG_DATE.test(val);
@@ -446,11 +524,16 @@ NoSQL.prototype.$reader = function(items, reader) {
 
 	var memory = !filters.cancelable && self.inmemory ? [] : null;
 
+	// Lines that can't match any query are skipped without parsing
+	var hints = memory || reader ? null : readhints(filters);
+	if (hints)
+		fs.array = true;
+
 	fs.ondocuments = function() {
 
 		try {
 
-			var docs = parsedocs(fs.docs);
+			var docs = parsedocs(hints ? hintdocs(fs.docs, hints, filters) : fs.docs);
 
 			if (memory) {
 				for (var i = 0; i < docs.length; i++)
@@ -506,9 +589,14 @@ NoSQL.prototype.$reader2 = function() {
 	if (self.buffercount)
 		fs.buffercount = self.buffercount;
 
+	// Lines that can't match any query are skipped without parsing
+	var hints = readhints(filters);
+	if (hints)
+		fs.array = true;
+
 	fs.ondocuments = function() {
 		try {
-			var data = parsedocs(fs.docs);
+			var data = parsedocs(hints ? hintdocs(fs.docs, hints, filters) : fs.docs);
 			data.reverse();
 			return filters.compare(data);
 		} catch (e) {

@@ -53,6 +53,7 @@ tests.push('common/flowstream.js');
 tests.push('common/templates.js');
 tests.push('common/translate.js');
 tests.push('common/runtime-compat.js');
+tests.push('common/nosql-hints.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');
