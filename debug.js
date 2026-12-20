@@ -420,12 +420,13 @@ function runwatching() {
 				{
 					skiprestart = true;
 					killapp(app.pid);
-					if (options.inspector) {
-						setTimeout(restart, 1000);
-						return;
-					}
 				} catch {}
 				app = null;
+				// The inspector's port needs a moment to be released
+				if (options.inspector) {
+					setTimeout(restart, 1000);
+					return;
+				}
 			}
 
 			var arr = ARGV.slice(2);

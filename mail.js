@@ -10,6 +10,12 @@ const REG_NEWLINE = /\n/g;
 const REG_AUTH = /(AUTH LOGIN|AUTH PLAIN|PLAIN LOGIN|XOAUTH2|XOAUTH)/i;
 const REG_TLS = /TLS/;
 const REG_STARTTLS = /STARTTLS/;
+
+// A connection reset by the server. The errors of Bun's TLS have no "stack", so the code and the message are checked too
+function isreset(err) {
+	return err.code === 'ECONNRESET' || ((err.stack || err.message || '') + '').indexOf('ECONNRESET') !== -1;
+}
+
 const ATTACHMENT = { encoding: 'base64' };
 
 var INDEXATTACHMENT = 0;
@@ -249,24 +255,40 @@ Mailer.tls = function(obj, opt) {
 
 	obj.socket2 = F.Tls.connect(tlsoptions, () => self.$send(obj, opt, true));
 
+	// The callbacks belong to the connection ("obj"), not to the Mailer
 	obj.socket2.on('error', function(err) {
 		Mailer.destroy(obj);
-		self.closed = true;
-		self.callback && self.callback(err);
-		self.callback = null;
-		if (obj.try || err.stack.indexOf('ECONNRESET') !== -1)
+		var is = obj.callback ? true : false;
+		obj.callback && obj.callback(err);
+		obj.callback = null;
+		if (obj.try || isreset(err))
 			return;
+		!is && Mailer.messagescallback(obj, err);
 		Mailer.$events.error && Mailer.emit('error', err, obj);
 	});
 
 	obj.socket2.on('clientError', function(err) {
 		Mailer.destroy(obj);
-		self.callback && self.callback(err);
-		self.callback = null;
+		var is = obj.callback ? true : false;
+		obj.callback && obj.callback(err);
+		obj.callback = null;
+		!obj.try && !is && Mailer.messagescallback(obj, err);
 		Mailer.$events.error && !obj.try && Mailer.emit('error', err, obj);
 	});
 
 	obj.socket2.on('connect', () => !opt.secure && self.$send(obj, opt));
+};
+
+// Tells the error to every message of the connection, or logs it when none listens
+Mailer.messagescallback = function(obj, err) {
+	let iscallback = false;
+	for (let m of obj.messages) {
+		if (m.$callback) {
+			iscallback = true;
+			m.$callback(err);
+		}
+	}
+	!iscallback && F.error(err, 'mail_smtp', obj.smtp && obj.smtp.server);
 };
 
 Mailer.destroy = function(obj) {
@@ -538,7 +560,7 @@ Mailer.send = function(opt, messages, callback) {
 		obj.callback && obj.callback(err);
 		obj.callback = null;
 
-		if (obj.try || err.stack.indexOf('ECONNRESET') !== -1)
+		if (obj.try || isreset(err))
 			return;
 
 		if (!obj.try && !is) {
@@ -794,6 +816,11 @@ Mailer.$send = function(obj, options, autosend) {
 		Mailer.debug && console.log('<---', line);
 
 		var code = +line.match(REG_STATE)[0];
+
+		// The server offers STARTTLS: the password must not travel before it
+		if (code === 250 && REG_STARTTLS.test(line))
+			obj.canstarttls = true;
+
 		if (code === 250 && !isAuthorization) {
 			if (REG_AUTH.test(line) && (options.user && (options.password || options.token))) {
 				isAuthorization = true;
@@ -878,7 +905,7 @@ Mailer.$send = function(obj, options, autosend) {
 
 			case 334: // LOGIN
 
-				if (!self.tls && !obj.isTLS && options.tls) {
+				if (!obj.tls && !obj.isTLS && (options.tls || obj.canstarttls)) {
 					obj.isTLS = true;
 					Mailer.$writeline(obj, 'STARTTLS');
 					return;
