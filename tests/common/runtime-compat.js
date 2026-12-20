@@ -12,9 +12,9 @@ const Path = require('path');
 
 const INDEX = Path.join(__dirname, '../../index.js');
 
-// Runs "code" after loading the framework and returns its JSON output
-function run(code) {
-	var res = Child.spawnSync(process.execPath, ['-e', 'require(' + JSON.stringify(INDEX) + ');' + code], { timeout: 10000, killSignal: 'SIGKILL', encoding: 'utf8', env: Object.assign({}, process.env, { TZ: 'Europe/Madrid' }) });
+// Runs "code" after loading the framework ("before" runs first) and returns its JSON output
+function run(code, before, cwd) {
+	var res = Child.spawnSync(process.execPath, ['-e', (before || '') + 'require(' + JSON.stringify(INDEX) + ');' + code], { cwd: cwd, timeout: 10000, killSignal: 'SIGKILL', encoding: 'utf8', env: Object.assign({}, process.env, { TZ: 'Europe/Madrid' }) });
 	try {
 		return JSON.parse(res.stdout);
 	} catch (e) {
@@ -40,6 +40,16 @@ Test.push('Runtime compatibility', function(next) {
 
 	// "bun build --compile" has no files on the disk: the path of the framework must not need "require.resolve()"
 	Test.print('The path of the framework', CONF.$total5 === Path.dirname(INDEX) ? null : CONF.$total5);
+
+	// A binary of "bun build --compile" has its files next to the executable, wherever it's started from (a service starts in another directory)
+	var directory = 'process.stdout.write(JSON.stringify({ directory: F.directory }));process.exit(0);';
+	var same = (a, b) => Path.resolve(a).toLowerCase() === Path.resolve(b).toLowerCase();
+	var bunfs = process.platform === 'win32' ? 'B:/~BUN/root/app.exe' : '/$bunfs/root/app';
+	output = run(directory, 'process.argv[1] = ' + JSON.stringify(bunfs) + ';', Path.join(__dirname, '..'));
+	Test.print('A binary of "bun build --compile" works in the directory of the executable', output.directory && same(output.directory, Path.dirname(process.execPath)) ? null : output);
+
+	output = run(directory, '', Path.join(__dirname, '..'));
+	Test.print('A script works in the current directory', output.directory && same(output.directory, Path.join(__dirname, '..')) ? null : output);
 
 	next();
 });

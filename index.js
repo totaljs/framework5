@@ -12,6 +12,7 @@ const EMPTYARRAY = [];
 
 const REG_SKIPERRORS = /epipe|invalid\sdistance|err_ipc_channel_closed/i;
 const REG_HTTPHTTPS = /^(http|https):\/\//i;
+const REG_BUNBINARY = /^(\/\$bunfs\/|[A-Z]:[\\/]~BUN[\\/])/;
 const SOCKETWINDOWS = '\\\\?\\pipe';
 const CLUSTER_STATS = { TYPE: 'stats' };
 const IGNORE_AUDIT = { password: 1, token: 1, accesstoken: 1, access_token: 1, pin: 1 };
@@ -2822,7 +2823,7 @@ F.run = function(opt) {
 	if (!opt)
 		opt = {};
 	// A binary of "bun build --compile" can't fork itself as a script, so it runs without the watcher
-	var release = opt.watcher === false || (/^(\/\$bunfs\/|[A-Z]:[\\/]~BUN[\\/])/).test(process.argv[1] || '');
+	var release = opt.watcher === false || REG_BUNBINARY.test(process.argv[1] || '');
 	opt.watcher = false;
 	// Static requires, so bundlers (e.g. "bun build --compile") include both files
 	(release ? require('./release') : require('./debug'))(opt);
@@ -3120,6 +3121,10 @@ process.on('message', function(msg, h) {
 	F.TMcp = require('./mcp');
 
 	// Settings
+	// A binary of "bun build --compile" finds its files next to the executable, wherever it's started from
+	if (!F.Worker.parentPort && REG_BUNBINARY.test(process.argv[1] || ''))
+		process.chdir(F.Path.dirname(process.execPath));
+
 	// F.directory = F.TUtils.$normalize(require.main ? F.Path.dirname(require.main.filename) : process.cwd());
 	F.directory = F.TUtils.$normalize(process.cwd());
 
