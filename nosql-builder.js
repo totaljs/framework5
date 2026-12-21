@@ -122,6 +122,7 @@ NoSQLQueryBuilder.prototype.assign = function(meta) {
 	meta.scalar && self.scalar(meta.scalar, meta.scalararg);
 	meta.payload && (self.payload = meta.payload);
 	meta.log && self.log(meta.log);
+	meta.hint && (self.hint = meta.hint);
 
 	if (meta.filter)
 		self.filterid = meta.filter;

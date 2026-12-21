@@ -2,6 +2,7 @@
 0.0.21
 ========================
 
+- fixed an endless loop in `F.translate()` and in `total5 translate` with `@(` without `)`, the text is kept as it is (the whole process was blocked)
 - improved actions: `$.input` is the property with the input data (it follows the `input` in the declaration of the action), `$.payload` is a getter/setter of `$.input` (like `$.model` and `$.value`)
 - fixed closing of a WebSocket connection after a compressed message (`permessage-deflate`): the closing frame was processed as compressed data, `WEBSOCKETCLIENT` threw an exception and the code with the message of closing were lost
 - fixed `ACTION().output(fn)`, the handler wasn't called when the call was refused before executing of the action (invalid input, query or params, `401`, `403`, missing permissions, or an action which doesn't exist)

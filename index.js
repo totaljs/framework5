@@ -12,6 +12,7 @@ const EMPTYARRAY = [];
 
 const REG_SKIPERRORS = /epipe|invalid\sdistance|err_ipc_channel_closed/i;
 const REG_HTTPHTTPS = /^(http|https):\/\//i;
+const REG_BUNBINARY = /^(\/\$bunfs\/|[A-Z]:[\\/]~BUN[\\/])/;
 const SOCKETWINDOWS = '\\\\?\\pipe';
 const CLUSTER_STATS = { TYPE: 'stats' };
 const IGNORE_AUDIT = { password: 1, token: 1, accesstoken: 1, access_token: 1, pin: 1 };
@@ -379,7 +380,7 @@ function unlink(arr, callback) {
 	CONF.$ip = '0.0.0.0';
 	CONF.$unixsocket = '';
 	CONF.$script = 'runtime.js'; // a filename (relative to the root of the app) of the one-way runtime script, an empty value disables it
-	CONF.$timezone = 'utc';
+	CONF.$timezone = 'UTC'; // uppercase: Bun does not accept "utc" in TZ
 	CONF.$insecure = false;
 	CONF.$performance = false;
 	CONF.$filtererrors = true;
@@ -609,7 +610,7 @@ F.loadconfig = function(value) {
 				cfg[key] = +val;
 				break;
 			case '$timezone':
-				process.env.TZ = val;
+				process.env.TZ = val.toLowerCase() === 'utc' ? 'UTC' : val;
 				break;
 			case '$httpfiles':
 				tmp = val.split(',').trim();
@@ -714,6 +715,8 @@ F.translate = function(language, value) {
 			break;
 
 		var counter = 0;
+		var closed = false;
+
 		for (let i = index + 2; i < value.length; i++) {
 
 			var c = value[i];
@@ -732,9 +735,14 @@ F.translate = function(language, value) {
 				var translated = F.resource(language, 'T' + translate.hash(true).toString(36));
 				value = value.replaceAll(text, translated || translate);
 				index += translated.length - 2;
+				closed = true;
 				break;
 			}
 		}
+
+		// "@(" without ")" is kept as it is (the loop was endless)
+		if (!closed)
+			break;
 	}
 
 	return value;
@@ -1195,9 +1203,7 @@ F.console = function() {
 		return;
 
 	let memory = process.memoryUsage();
-	let nodemodules = require.resolve('./index');
-
-	nodemodules = F.Path.dirname(nodemodules);
+	let nodemodules = __dirname;
 
 	print('====================================================');
 	print('PID           : ' + process.pid);
@@ -2816,9 +2822,11 @@ F.dir = function(val) {
 F.run = function(opt) {
 	if (!opt)
 		opt = {};
-	var type = opt.watcher === false ? 'release' : 'debug';
+	// A binary of "bun build --compile" can't fork itself as a script, so it runs without the watcher
+	var release = opt.watcher === false || REG_BUNBINARY.test(process.argv[1] || '');
 	opt.watcher = false;
-	require('./' + type)(opt);
+	// Static requires, so bundlers (e.g. "bun build --compile") include both files
+	(release ? require('./release') : require('./debug'))(opt);
 };
 
 F.logmail = function(email, subject, body, callback) {
@@ -3113,6 +3121,10 @@ process.on('message', function(msg, h) {
 	F.TMcp = require('./mcp');
 
 	// Settings
+	// A binary of "bun build --compile" finds its files next to the executable, wherever it's started from
+	if (!F.Worker.parentPort && REG_BUNBINARY.test(process.argv[1] || ''))
+		process.chdir(F.Path.dirname(process.execPath));
+
 	// F.directory = F.TUtils.$normalize(require.main ? F.Path.dirname(require.main.filename) : process.cwd());
 	F.directory = F.TUtils.$normalize(process.cwd());
 
@@ -3123,7 +3135,7 @@ process.on('message', function(msg, h) {
 	F.isWindows = F.Os.platform().substring(0, 3).toLowerCase() === 'win';
 	F.stamp = Date.now().toString(36);
 
-	F.config.$total5 = F.Path.dirname(require.resolve('./index'));
+	F.config.$total5 = __dirname;
 
 	F.cache = require('./cache');
 	F.TImages = require('./images');
