@@ -73,6 +73,7 @@
 - fixed `FlowStream`: `instance.send(output, message)` didn't emit the events `next`, `something` and `message` of the forwarded message
 - fixed `FlowStream`: `stats.duration` was `NaN` and the new message was without `ts` when a message was forwarded with `instance.send(output, message)` or `flow.trigger(path, message)`
 - improved the performance of `FlowStream`: `$.send()` gives the data of the message to the first receiver without cloning, each next receiver obtains a copy (new data in `$.send(output, data)` is always cloned, `$.send(output, data, true)` forces cloning)
+- fixed `FlowStream` in a fork: the fork ends with its main process (a fork of a main process which ended within 5 seconds after the start stayed alive without a parent)
 
 ========================
 0.0.20

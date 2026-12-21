@@ -3514,6 +3514,11 @@ if ((process.argv[1] && process.argv[1].endsWith('flow-flowstream.js')) || globa
 
 	if (process.argv.includes('--fork')) {
 
+		// The main process is gone (the IPC channel is closed): the fork can't stay alone.
+		// The "ping" timeout is started by the first "ping" (sent every 5 seconds), so a fork
+		// of a main process which ended earlier was never terminated.
+		process.once('disconnect', killprocess);
+
 		process.once('message', function(msg) {
 			if (msg.TYPE === 'init') {
 				Parent = process;
