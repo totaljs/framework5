@@ -113,15 +113,18 @@ ON('ready', function() {
 		});
 
 		arr.push(function(resume) {
-			RESTBuilder.GET(url + '/cl/check/for_app?status=valid').exec(function(err, response) {
-				Test.print('Check - Handle with app ', err && err === 404 ? null : 'Handle by ')
+			// .check() returns "true": the request is handled by the proxy (the remote server returns 401)
+			// A failed request returns the ErrorBuilder in "err", the status code is in "output.status"
+			RESTBuilder.GET(url + '/cl/check/for_app').exec(function(err, response, output) {
+				Test.print('Check - Handle with Proxy', err && output.status === 401 ? null : 'Expected 401 from the remote server, got ' + output.status);
 				resume();
 			});
 		});
 
 		arr.push(function(resume) {
-			RESTBuilder.GET(url + '/cl/check/for_proxy?status=invalid').exec(function(err, response) {
-				Test.print('Check - Handle with Proxy', err && err === 404 ? null : 'Handle by ')
+			// .check() returns "false": the request is handled by the app (the route doesn't exist: 404)
+			RESTBuilder.GET(url + '/cl/check/for_proxy').exec(function(err, response, output) {
+				Test.print('Check - Handle with app', err && output.status === 404 ? null : 'Expected 404 from the app, got ' + output.status);
 				resume();
 			});
 		});

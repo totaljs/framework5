@@ -10,7 +10,6 @@ const MKDIR = { recursive: true };
 const READDIR = { withFileTypes: true };
 const GZIP_FILE = { memLevel: 9 };
 
-const REG_RANGE = /bytes=/;
 const REG_CLEAN = /^[\s]+|[\s]+$/g;
 
 var CONCAT = [null, null];
@@ -1091,9 +1090,10 @@ FP._readmeta = function(id, callback, keepfd) {
 			return;
 		}
 
-		var buffer = Buffer.alloc(HEADERSIZE);
+		// The buffer doesn't need to be filled with zeros, only the read bytes are used
+		var buffer = Buffer.allocUnsafe(HEADERSIZE);
 
-		F.Fs.read(fd, buffer, 0, buffer.length, 0, function(err, bytes, buffer) {
+		F.Fs.read(fd, buffer, 0, HEADERSIZE, 0, function(err, bytes, buffer) {
 
 			if (err) {
 				F.Fs.close(fd, NOOP);
@@ -1101,7 +1101,7 @@ FP._readmeta = function(id, callback, keepfd) {
 				return;
 			}
 
-			var json = buffer.toString('utf8').replace(REG_CLEAN, '');
+			var json = buffer.toString('utf8', 0, bytes).trim();
 
 			try {
 				json = JSON.parse(json, jsonparser);
@@ -1161,31 +1161,31 @@ FP.http = function(ctrl, opt) {
 
 	var id = opt.id || '';
 
+	// The file is opened only once: the descriptor used for reading of the meta data is used for reading of the content too.
+	// The descriptor is closed by the stream or here (when the content isn't sent).
 	self.readmeta(id, function(err, obj, filename, fd) {
 
-		fd && F.Fs.close(fd, NOOP);
-
 		if (err || (obj.expire && obj.expire < NOW) || (opt.check && opt.check(obj) == false)) {
+			fd && F.Fs.close(fd, NOOP);
 			F.temporary.notfound[ctrl.uri.cache] = true;
 			ctrl.fallback(404);
 			return;
 		}
 
-		F.stats.performance.open++;
-
 		var date = obj.date ? obj.date.toUTCString() : '';
 		var response = ctrl.response;
 
-		if (!opt.download && date && ctrl.notmodified(date))
-			return;
-
-		// Resized image?
-		if (!DEBUG && F.temporary.path[ctrl.uri.cache]) {
-			ctrl.resume();
+		if (!opt.download && date && ctrl.notmodified(date)) {
+			F.Fs.close(fd, NOOP);
 			return;
 		}
 
-		F.stats.performance.open++;
+		// Resized image?
+		if (!DEBUG && F.temporary.path[ctrl.uri.cache]) {
+			F.Fs.close(fd, NOOP);
+			ctrl.resume();
+			return;
+		}
 
 		if (opt.download) {
 			response.headers['content-disposition'] = 'attachment; filename*=utf-8\'\'' + encodeURIComponent(opt.download === true ? obj.name : typeof(opt.download) === 'function' ? opt.download(obj.name, obj.type) : opt.download);
@@ -1200,42 +1200,38 @@ FP.http = function(ctrl, opt) {
 		response.headers['x-size'] = obj.size;
 
 		if (opt.image && IMAGES[obj.ext]) {
+			// The image is loaded only when it isn't in the cache
+			F.Fs.close(fd, NOOP);
 			var img = {};
 			img.ext = obj.ext;
 			img.cache = opt.cache;
-			img.load = next => next(F.Fs.createReadStream(filename, { start: HEADERSIZE }));
+			img.load = function(next) {
+				F.stats.performance.open++;
+				next(F.Fs.createReadStream(filename, { start: HEADERSIZE }));
+			};
 			img.image = opt.image;
 			ctrl.image(img);
 		} else {
 
-			var range = ctrl.headers.range;
+			// An invalid range is ignored and the whole file is sent
+			var range = ctrl.headers.range ? F.TUtils.httprange(ctrl.headers.range, obj.size, (1024 * 1024) * 5) : null; // 5 MB
+			var head = ctrl.method === 'HEAD';
+			var stream;
+
+			// The range is out of the file
+			if (range === false) {
+				F.Fs.close(fd, NOOP);
+				if (response.headers['last-modified'])
+					delete response.headers['last-modified'];
+				response.headers['content-range'] = 'bytes */' + obj.size;
+				ctrl.fallback(416);
+				return;
+			}
+
 			if (range) {
 
-				var arr = range.replace(REG_RANGE, '').split('-');
-				var beg = (arr[0] ? +arr[0] : 0);
-				var end = (arr[1] ? +arr[1] : 0);
-
-				if (isNaN(beg) || isNaN(end)) {
-					ctrl.fallback(404);
-					return;
-				}
-
-				if (end <= 0)
-					end = beg + ((1024 * 1024) * 5); // 5 MB
-
-				if (beg > end) {
-					beg = 0;
-					end = obj.size - 1;
-				}
-
-				if (end > obj.size)
-					end = obj.size - 1;
-
-				if (beg >= end || beg < 0) {
-					ctrl.fallback(404);
-					return;
-				}
-
+				var beg = range.beg;
+				var end = range.end;
 				var length = (end - beg) + 1;
 
 				response.status = 206;
@@ -1252,14 +1248,38 @@ FP.http = function(ctrl, opt) {
 					response.headers['x-powered-by'] = F.config.$xpoweredby;
 
 				ctrl.res.writeHead(response.status, response.headers);
-				F.Fs.createReadStream(filename, { flags: 'r', mode: '0666', autoClose: true, start: HEADERSIZE + beg, end: end + HEADERSIZE }).pipe(ctrl.res);
+
+				if (head) {
+					F.Fs.close(fd, NOOP);
+					ctrl.res.end();
+				} else {
+					stream = F.Fs.createReadStream(filename, { fd: fd, start: HEADERSIZE + beg, end: end + HEADERSIZE });
+					// A closed connection doesn't close the piped file
+					ctrl.res.once('close', () => stream.destroy());
+					stream.pipe(ctrl.res);
+				}
+
 				ctrl.free();
 
 			} else {
-				var stream = F.Fs.createReadStream(filename, { start: HEADERSIZE });
+
 				if (!opt.download && !DEBUG && date)
 					ctrl.httpcache(date);
-				ctrl.stream(obj.type, stream);
+
+				response.headers['accept-ranges'] = 'bytes';
+
+				// A known size: without it the response is sent in chunks ("$.stream()" removes it when the content is compressed)
+				response.headers['content-length'] = obj.size;
+
+				if (head) {
+					// Only headers, the content isn't read
+					F.Fs.close(fd, NOOP);
+					response.headers['content-type'] = obj.type;
+					ctrl.res.writeHead(response.status, response.headers);
+					ctrl.res.end();
+					ctrl.free();
+				} else
+					ctrl.stream(obj.type, F.Fs.createReadStream(filename, { fd: fd, start: HEADERSIZE }));
 			}
 		}
 

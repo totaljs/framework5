@@ -22,6 +22,7 @@ const CSV_COLUMNS = 'a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,aa,ab,a
 
 // Regullar expressions
 const REG_ISARR = /\[\d+\]|\[\]$/;
+const REG_RANGENUMBER = /^\d+$/;
 const REG_REPLACEARR = /\[\]/g;
 const REG_EMPTYBUFFER = /\0|%00|\\u0000/g;
 const REG_EMPTYBUFFER_TEST = /\0|%00|\\u0000/;
@@ -1491,6 +1492,63 @@ exports.btoa = function(str) {
 
 exports.atob = function(str) {
 	return Buffer.from(str, 'base64').toString('utf8');
+};
+
+// Parses the "Range" header for a content with the known size
+// Returns:
+// - { beg, end } indexes of the first and the last byte (response 206)
+// - false: the range is out of the content (response 416)
+// - null: the header is ignored and the whole content is sent (unknown unit, multiple ranges, invalid values)
+// "limit" is a max. count of bytes for a range without the end ("bytes=1000-")
+exports.httprange = function(header, size, limit) {
+
+	if (!header || header.substring(0, 6) !== 'bytes=')
+		return null;
+
+	var index = header.indexOf('-', 6);
+	if (index === -1)
+		return null;
+
+	var a = header.substring(6, index).trim();
+	var b = header.substring(index + 1).trim();
+
+	if ((a && !REG_RANGENUMBER.test(a)) || (b && !REG_RANGENUMBER.test(b)) || (!a && !b))
+		return null;
+
+	var beg;
+	var end;
+
+	if (a) {
+
+		beg = +a;
+
+		if (beg >= size)
+			return false;
+
+		if (b) {
+			end = +b;
+			if (end < beg)
+				return null;
+		} else
+			end = limit ? (beg + limit) : (size - 1);
+
+	} else {
+
+		// The last bytes of the content: "bytes=-500"
+		end = +b;
+
+		if (!end || !size)
+			return false;
+
+		beg = end > size ? 0 : (size - end);
+		end = size - 1;
+	}
+
+	// The last byte has the index "size - 1"
+	if (end >= size)
+		end = size - 1;
+
+	return { beg: beg, end: end };
 };
 
 exports.httpstatus = function(code, addcode = true) {

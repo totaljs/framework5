@@ -5,7 +5,6 @@
 'use strict';
 
 const REG_FILETMP = /\//g;
-const REG_RANGE = /bytes=/;
 const REG_ROBOT = /search|agent|bot|crawler|spider/i;
 const REG_MOBILE = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|Tablet/i;
 const REG_ENCODINGCLEANER = /[;\s]charset=utf-8/g;
@@ -744,10 +743,15 @@ Controller.prototype.stream = function(type, stream, download) {
 
 	response.headers['content-type'] = type || 'application/octet-stream';
 
-	if (compress)
+	if (compress) {
 		response.headers['content-encoding'] = 'gzip';
+		// The size of the compressed content is unknown
+		if (response.headers['content-length'])
+			delete response.headers['content-length'];
+	}
 
 	ctrl.res.writeHead(response.status, response.headers);
+	freeonend(ctrl, stream);
 
 	if (compress)
 		stream.pipe(F.Zlib.createGzip(GZIP_STREAM)).pipe(ctrl.res);
@@ -829,6 +833,7 @@ Controller.prototype.image = function(opt) {
 			response.headers['content-type'] = F.TUtils.getContentType(opt.ext);
 			ctrl.res.writeHead(response.status, response.headers);
 			F.stats.response.stream++;
+			freeonend(ctrl, stream);
 			img.pipe(ctrl.res);
 		}, opt);
 	}
@@ -1773,6 +1778,20 @@ function send_js(ctrl, path) {
 	});
 }
 
+// Releases the controller when a streamed response ends or when the connection is closed.
+// A streamed response doesn't end with "ctrl.flush()", so without this the controller (with its request
+// and response) stays in the pending requests until the timeout check (every 5 seconds).
+// "reader" is optional: a source stream is closed when the connection is closed before the end of the response,
+// "pipe()" doesn't do it (each interrupted download left an open file).
+function freeonend(ctrl, reader) {
+	ctrl.res.once('finish', () => ctrl.free());
+	ctrl.res.once('close', function() {
+		ctrl.free();
+		if (reader && !reader.destroyed && reader.destroy)
+			reader.destroy();
+	});
+}
+
 function send_file(ctrl, path, ext) {
 
 	// Check the file existence
@@ -1833,22 +1852,26 @@ function send_file(ctrl, path, ext) {
 
 		var reader;
 
+		// An invalid range is ignored and the whole file is sent
+		if (range)
+			range = F.TUtils.httprange(range, cache.size, 1024 * F.config.$httprangebuffer); // 5 MB
+
+		// The range is out of the file
+		if (range === false) {
+			let headers = ctrl.response.headers;
+			delete headers.expires;
+			delete headers.etag;
+			delete headers['last-modified'];
+			headers['cache-control'] = NOCACHE;
+			headers['content-range'] = 'bytes */' + cache.size;
+			ctrl.fallback(416);
+			return;
+		}
+
 		if (range) {
 
-			let size = range.replace(REG_RANGE, '').split('-');
-			let beg = +size[0] || 0;
-			let end = +size[1] || 0;
-
-			if (end <= 0)
-				end = beg + (1024 * F.config.$httprangebuffer); // 5 MB
-
-			if (beg > end) {
-				beg = 0;
-				end = cache.size - 1;
-			}
-
-			if (end > cache.size)
-				end = cache.size - 1;
+			let beg = range.beg;
+			let end = range.end;
 
 			ctrl.response.headers['content-length'] = (end - beg) + 1;
 			ctrl.response.headers['content-range'] = 'bytes ' + beg + '-' + end + '/' + cache.size;
@@ -1856,15 +1879,8 @@ function send_file(ctrl, path, ext) {
 
 			if (ctrl.method === 'HEAD') {
 				ctrl.res.end();
+				ctrl.free();
 			} else {
-
-				if (end > cache.size || beg > cache.size) {
-					// Unexpected file problem
-					delete F.temporary.tmp[ctrl.uri.cache];
-					ctrl.destroyed = true;
-					ctrl.req.destroy();
-					return;
-				}
 
 				reader = F.Fs.createReadStream(path, { start: beg, end: end });
 
@@ -1875,13 +1891,12 @@ function send_file(ctrl, path, ext) {
 					ctrl.req.destroy();
 				});
 
+				freeonend(ctrl, reader);
 				reader.pipe(ctrl.res);
 				F.stats.response.streaming++;
 			}
 
 		} else {
-
-			reader = F.Fs.createReadStream(path);
 
 			if (compress)
 				ctrl.response.headers['content-encoding'] = 'gzip';
@@ -1890,7 +1905,13 @@ function send_file(ctrl, path, ext) {
 
 			if (ctrl.method === 'HEAD') {
 				ctrl.res.end();
+				ctrl.free();
 			} else {
+
+				// The file is opened only when it is sent: a stream which nobody reads is never closed
+				// (each HEAD request left an open file)
+				reader = F.Fs.createReadStream(path);
+				freeonend(ctrl, reader);
 
 				// Unexpected error
 				reader.on('error', function(err) {

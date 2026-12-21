@@ -57,6 +57,16 @@
 - added `F.pipeline([url], [dir])`, it loads the pipeline (`pipeline.js`) on demand, connects the directory when `url` is defined and returns the module; it works in the bundled (single-file) version of the framework, where `require('total5/pipeline')` is not available
 - improved the error page and the page of the paused server: the templates are a part of the code (`controller.js`) and the files `error.html` and `pause.html` are removed, so a framework copied without `.html` files doesn't end errors with the exception `ENOENT`
 - fixed the page of the paused server (`PAUSESERVER()`) in the bundled (single-file) version of the framework, the file `pause.html` wasn't a part of the bundle
+- fixed a leak of file descriptors: a `HEAD` request of a static file opened the file and never closed it
+- fixed the memory and improved the performance of static files, `$.file()`, `$.stream()` and `$.image()`: the controller is released when the response ends, it stayed in the pending requests until the timeout check (every 5 seconds)
+- fixed a leak of file descriptors: a closed connection during a download left an open file (static files, `$.file()`, `$.stream()`, `$.image()`, `$.filefs()`)
+- improved the performance of `$.filefs()`: the file is opened only once, a `HEAD` request doesn't read the content and the response contains `content-length` and `accept-ranges` (it was sent in chunks)
+- fixed `$.filefs()` with a range ending at the size of the file (`content-length` was greater by one byte than the sent content)
+- fixed `$.stream()`: a custom `content-length` header is removed when the content is compressed
+- fixed static files with a range ending at the size of the file (`content-length` was greater by one byte than the sent content)
+- fixed a range starting behind the end of the file: static files, `$.file()` and `$.filefs()` return `416` with `content-range: bytes */size` (static files sent `206` and closed the connection, `$.filefs()` returned `404`)
+- added `U.httprange(header, size, [limit])` for parsing of the `Range` header
+- fixed ranges in static files, `$.file()` and `$.filefs()`: the last bytes (`bytes=-500`) returned the first bytes, one byte (`bytes=0-0`) returned 5 MB or `404`, an invalid range or multiple ranges send the whole file (`200`)
 
 ========================
 0.0.20
