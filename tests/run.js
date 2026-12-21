@@ -59,6 +59,7 @@ tests.push('common/clone.js');
 tests.push('common/flowstream-events.js');
 tests.push('common/flowstream-cloning.js');
 tests.push('common/flowstream-orphan.js');
+tests.push('common/pipeline-paths.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');

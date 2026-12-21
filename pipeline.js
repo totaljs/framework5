@@ -37,6 +37,7 @@ const VERSION = 1;
 const RULE = 'pipeline';
 const ERR_OFFLINE = 'Pipeline is offline.';
 const ERR_ACCESS = 'Access denied';
+const ERR_PATH = 'Invalid path: the path must be relative to the project root and it can\'t contain "..".';
 const ERR_SERVER = 'Access denied: you can\'t work with this server.';
 const ERR_SHELL = 'Access denied: you can\'t execute shell commands.';
 const INSTRUCTIONS = 'The tools "Pipeline_*" work with a remote project (a directory on a remote computer). Call "Pipeline_info" first. Call "Pipeline_projects" for the list of projects with their paths, URL addresses and types. Before writing or changing a code of a project, call "Pipeline_docs" with the path of the project for the list of sections of its rules and documentation (most of the projects are Total.js applications) and read the sections related to the task.';
@@ -516,6 +517,9 @@ function allowed($, path) {
 // Refuses the tool when the caller can't work with the path, it returns "true" when the tool is refused
 function denied($, path) {
 
+	if (invalidpath($, path))
+		return true;
+
 	if (allowed($, path))
 		return false;
 
@@ -641,7 +645,12 @@ function tools() {
 			if (forward($, model))
 				return;
 
-			const dir = root(normalize(model.path || '/'));
+			const path = normalize(model.path || '/');
+
+			if (invalidpath($, path))
+				return;
+
+			const dir = root(path);
 
 			Utils.ls2(dir, function(files, dirs) {
 
@@ -684,6 +693,12 @@ function tools() {
 
 				let path = normalize(filename);
 
+				if (path == null) {
+					builder.push({ path: filename, error: 'INVALID_PATH' });
+					next();
+					return;
+				}
+
 				if (!allowed($, path)) {
 					builder.push({ path: filename, error: 'ACCESS_DENIED' });
 					next();
@@ -713,7 +728,8 @@ function tools() {
 
 	NEWACTION('Pipeline_write', {
 		summary: 'Creates or replaces a file in the remote project and automatically creates missing parent directories. Use it to create new files or edit existing files; the path must be project-relative and must not end with a slash. Before writing a code, read the related sections of the rules and documentation of the project via "Pipeline_docs".',
-		input: '*path // Path to the file relative to the project root, content',
+		// "content" is "Text": the content of the file can't be trimmed (white-spaces at the beginning and the new line at the end are kept)
+		input: '*path // Path to the file relative to the project root, content:Text',
 		output: 'path,error:String2,revision:Number,created:Boolean',
 		internal: RULE,
 		action: async function($, model) {
@@ -787,8 +803,13 @@ function tools() {
 				return;
 			}
 
+			const path = normalize(model.path || '/');
+
+			if (invalidpath($, path))
+				return;
+
 			try {
-				const response = await SHELL(model.cmd, root(normalize(model.path || '/')));
+				const response = await SHELL(model.cmd, root(path));
 				$.callback({ response: response });
 			} catch (e) {
 				$.callback({
@@ -1042,6 +1063,10 @@ IMPORTANT: read the related sections before implementing or modifying a code and
 
 			const response = {};
 			const path = model.path ? normalize(model.path) : '/';
+
+			if (invalidpath($, path))
+				return;
+
 			const dir = root(path);
 			let sections = [];
 			let type = 'total5';
@@ -1131,7 +1156,12 @@ IMPORTANT: read the related sections before implementing or modifying a code and
 
 			const response = {};
 			const limit = 100;
-			const dir = root(normalize(model.path || '/'));
+			const path = normalize(model.path || '/');
+
+			if (invalidpath($, path))
+				return;
+
+			const dir = root(path);
 
 			response.items = [];
 			response.truncated = false;
@@ -1409,8 +1439,45 @@ function docs(callback) {
 	});
 }
 
+// Returns a project path: it starts with "/" and it is relative to the project root
+// - an absolute path of the project is converted to the project path ("/www/app/index.js" --> "/index.js")
+// - a path with ".." returns "null", the tool must refuse it (see "denied()" and "invalidpath()")
+// - dots in names are kept ("file..min.js")
 function normalize(path) {
-	return (path[0] !== '/' ? ('/' + path) : path).replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/\.{2,}/g, 'ERROR');
+
+	path = (path || '').replace(/\\/g, '/');
+
+	// An absolute path of the project
+	let dir = ROOT.replace(/\\/g, '/');
+	if (dir.length > 1 && dir[dir.length - 1] === '/')
+		dir = dir.substring(0, dir.length - 1);
+
+	if (dir.length > 1 && (path === dir || path.substring(0, dir.length + 1) === dir + '/'))
+		path = path.substring(dir.length);
+
+	let arr = path.split('/');
+	let output = '';
+
+	for (let m of arr) {
+
+		if (!m || m === '.')
+			continue;
+
+		if (m === '..')
+			return null;
+
+		output += '/' + m;
+	}
+
+	return output || '/';
+}
+
+// Refuses the tool when the path is invalid, it returns "true" when the tool is refused
+function invalidpath($, path) {
+	if (path == null) {
+		$.invalid(ERR_PATH);
+		return true;
+	}
 }
 
 function customstreamer(callback, stream, done) {

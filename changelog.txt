@@ -74,6 +74,8 @@
 - fixed `FlowStream`: `stats.duration` was `NaN` and the new message was without `ts` when a message was forwarded with `instance.send(output, message)` or `flow.trigger(path, message)`
 - improved the performance of `FlowStream`: `$.send()` gives the data of the message to the first receiver without cloning, each next receiver obtains a copy (new data in `$.send(output, data)` is always cloned, `$.send(output, data, true)` forces cloning)
 - fixed `FlowStream` in a fork: the fork ends with its main process (a fork of a main process which ended within 5 seconds after the start stayed alive without a parent)
+- fixed paths in `Pipeline` tools: a path with `..` is refused (the file was written to a directory with the name `ERROR`), an absolute path of the project is converted to the project path and dots in names are kept (`file..min.js`)
+- fixed `Pipeline_write`: the content of the file isn't trimmed
 
 ========================
 0.0.20
