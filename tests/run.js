@@ -55,6 +55,9 @@ tests.push('common/staticfiles-free.js');
 tests.push('common/translate.js');
 tests.push('common/runtime-compat.js');
 tests.push('common/nosql-hints.js');
+tests.push('common/clone.js');
+tests.push('common/flowstream-events.js');
+tests.push('common/flowstream-cloning.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');

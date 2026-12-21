@@ -24,7 +24,7 @@ Message.prototype = {
 	},
 
 	get sessionid() {
-		return this.controller && this.controller ? this.controller.req.sessionid : null;
+		return this.controller && this.controller.req ? this.controller.req.sessionid : null;
 	},
 
 	get language() {
@@ -82,10 +82,11 @@ MP.emit = function(name, a, b, c, d, e, f, g) {
 
 		let clean = false;
 
-		for (var e of evt) {
-			if (e.once)
+		// The variable can't be "e": it would hide the argument
+		for (let item of evt) {
+			if (item.once)
 				clean = true;
-			e.fn.call(self, a, b, c, d, e, f, g);
+			item.fn.call(self, a, b, c, d, e, f, g);
 		}
 
 		if (clean) {
@@ -121,11 +122,12 @@ MP.emit2 = function(name, a, b, c, d, e, f, g) {
 
 		let clean = false;
 
-		for (let e of evt) {
-			if (e.cloned < self.cloned) {
-				if (e.once)
+		// The variable can't be "e": it would hide the argument
+		for (let item of evt) {
+			if (item.cloned < self.cloned) {
+				if (item.once)
 					clean = true;
-				e.fn.call(self, a, b, c, d, e, f, g);
+				item.fn.call(self, a, b, c, d, e, f, g);
 			}
 		}
 
@@ -354,7 +356,15 @@ MP.send = function(outputindex, data, clonedata, check, multiple) {
 
 	const self = this;
 
-	if (clonedata == null)
+	// Cloning of data:
+	// - "clonedata" is defined: true (always) or false (never)
+	// - otherwise by "main.cloning": the data of the message is given to the first receiver without cloning
+	//   (the message is finished for its component), each next receiver obtains a copy
+	// - new data (the argument "data") is always cloned, it belongs to the component
+	const cloneparam = clonedata;
+	const forceclone = clonedata === true;
+
+	if (clonedata == null && self.main)
 		clonedata = self.main.cloning;
 
 	if (self.isdestroyed || self.main.paused || (self.instance && self.instance.isdestroyed)) {
@@ -369,7 +379,7 @@ MP.send = function(outputindex, data, clonedata, check, multiple) {
 
 		if (self.instance.connections) {
 			for (let key in self.instance.connections)
-				count += self.send(key, data, clonedata, null, true);
+				count += self.send(key, data, cloneparam, null, true);
 		}
 
 		if (count) {
@@ -446,8 +456,12 @@ MP.send = function(outputindex, data, clonedata, check, multiple) {
 				if (data != undefined)
 					message.data = data;
 
-				if (clonedata && message.data && typeof(message.data) === 'object')
-					message.data = message.data instanceof Buffer ? Buffer.from(message.data) : F.TUtils.clone(message.data);
+				if (clonedata && message.data && typeof(message.data) === 'object') {
+					if (forceclone || data != undefined || self.$handed)
+						message.data = message.data instanceof Buffer ? Buffer.from(message.data) : F.TUtils.clone(message.data);
+					else
+						self.$handed = true;
+				}
 
 				message.used++;
 				message.instance = schema;
@@ -1135,7 +1149,7 @@ FP.ontrigger = function(outputindex, data, controller, events) {
 									data.instance.stats.pending = 0;
 
 								data.instance.stats.output++;
-								data.instance.stats.duration = ts - self.ts;
+								data.instance.stats.duration = ts - data.ts;
 							}
 						}
 					} else {
@@ -1148,8 +1162,18 @@ FP.ontrigger = function(outputindex, data, controller, events) {
 						message.used = 1;
 					}
 
-					if (i && (self.cloning != false) && message.data && typeof(message.data) === 'object')
-						message.data = message.data instanceof Buffer ? Buffer.from(message.data) : F.TUtils.clone(message.data);
+					// The first receiver obtains the data without cloning
+					// A forwarded message: only if its data hasn't been given to another receiver yet
+					if ((self.cloning != false) && message.data && typeof(message.data) === 'object') {
+						if (i || (ismessage && data.$handed))
+							message.data = message.data instanceof Buffer ? Buffer.from(message.data) : F.TUtils.clone(message.data);
+						else if (ismessage)
+							data.$handed = true;
+					}
+
+					// A cloned message doesn't have the time of creation
+					if (ismessage)
+						message.ts = ts;
 
 					message.main = self;
 					message.controller = controller;
@@ -1198,10 +1222,10 @@ FP.ontrigger = function(outputindex, data, controller, events) {
 					if (ismessage && data.$timeout)
 						message.$timeoutid = setTimeout(timeouthandler, data.$timeout, message);
 
-					if (ismessage) {
-						data.next && data.emit2('next', data, message);
-						data.something && data.emit2('something', data, message);
-						data.message && data.emit('message', message);
+					if (ismessage && data.$events) {
+						data.$events.next && data.emit2('next', data, message);
+						data.$events.something && data.emit2('something', data, message);
+						data.$events.message && data.emit('message', message);
 					}
 
 					count++;
@@ -1845,7 +1869,7 @@ FP.trigger = function(path, data, controller, events) {
 						data.instance.stats.pending = 0;
 
 					data.instance.stats.output++;
-					data.instance.stats.duration = ts - self.ts;
+					data.instance.stats.duration = ts - data.ts;
 				}
 			} else {
 				message.refs = { pending: 1 };
@@ -1855,6 +1879,10 @@ FP.trigger = function(path, data, controller, events) {
 				message.duration = message.ts = ts;
 				message.used = 1;
 			}
+
+			// A cloned message doesn't have the time of creation
+			if (ismessage)
+				message.ts = ts;
 
 			message.controller = controller;
 			message.instance = schema;

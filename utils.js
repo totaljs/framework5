@@ -1570,30 +1570,32 @@ exports.extend = function(target, source, rewrite = true) {
 
 exports.clone = function(obj, skip, nofunctions) {
 
-	if (!obj)
+	if (!obj || typeof(obj) !== 'object' || obj instanceof Date || obj instanceof Error)
 		return obj;
 
-	var type = typeof(obj);
-	if (type !== 'object' || obj instanceof Date || obj instanceof Error)
-		return obj;
+	return clonevalue(obj, skip, nofunctions);
+};
 
-	var length;
+// "obj" is always an object (not null, Date and Error)
+// The type is checked with "typeof" first: "instanceof" is evaluated for objects only (it was evaluated for each value)
+function clonevalue(obj, skip, nofunctions) {
+
 	var o;
+	var val;
+	var type;
 
 	if (obj instanceof Array) {
 
-		length = obj.length;
+		let length = obj.length;
 		o = new Array(length);
 
 		for (let i = 0; i < length; i++) {
-			type = typeof(obj[i]);
-			if (type !== 'object' || obj[i] instanceof Date || obj[i] instanceof Error) {
-				if (nofunctions && type === 'function')
-					continue;
-				o[i] = obj[i];
-				continue;
-			}
-			o[i] = exports.clone(obj[i], skip, nofunctions);
+			val = obj[i];
+			type = typeof(val);
+			if (type === 'object')
+				o[i] = (val === null || val instanceof Date || val instanceof Error) ? val : clonevalue(val, skip, nofunctions);
+			else if (!nofunctions || type !== 'function')
+				o[i] = val;
 		}
 
 		return o;
@@ -1606,27 +1608,24 @@ exports.clone = function(obj, skip, nofunctions) {
 		if (skip && skip[m])
 			continue;
 
-		let val = obj[m];
-		if (val instanceof Buffer) {
-			let copy = Buffer.alloc(val.length);
-			val.copy(copy);
-			o[m] = copy;
-			continue;
-		}
-
+		val = obj[m];
 		type = typeof(val);
-		if (type !== 'object' || val instanceof Date || val instanceof Error) {
-			if (nofunctions && type === 'function')
-				continue;
-			o[m] = val;
-			continue;
-		}
 
-		o[m] = exports.clone(obj[m], skip, nofunctions);
+		if (type === 'object') {
+			if (val === null || val instanceof Date || val instanceof Error)
+				o[m] = val;
+			else if (val instanceof Buffer) {
+				let copy = Buffer.allocUnsafe(val.length);
+				val.copy(copy);
+				o[m] = copy;
+			} else
+				o[m] = clonevalue(val, skip, nofunctions);
+		} else if (!nofunctions || type !== 'function')
+			o[m] = val;
 	}
 
 	return o;
-};
+}
 
 exports.copy = function(source, target, all = true) {
 

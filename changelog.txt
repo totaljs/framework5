@@ -68,6 +68,11 @@
 - fixed a range starting behind the end of the file: static files, `$.file()` and `$.filefs()` return `416` with `content-range: bytes */size` (static files sent `206` and closed the connection, `$.filefs()` returned `404`)
 - added `U.httprange(header, size, [limit])` for parsing of the `Range` header
 - fixed ranges in static files, `$.file()` and `$.filefs()`: the last bytes (`bytes=-500`) returned the first bytes, one byte (`bytes=0-0`) returned 5 MB or `404`, an invalid range or multiple ranges send the whole file (`200`)
+- improved the performance of `U.clone()` (about 3.7x faster in Node.js): `FlowStream` clones data of each sent message with it
+- fixed `FlowStream` messages: `$.emit()` and `$.emit2()` replaced the fifth argument with an internal object of the listener
+- fixed `FlowStream`: `instance.send(output, message)` didn't emit the events `next`, `something` and `message` of the forwarded message
+- fixed `FlowStream`: `stats.duration` was `NaN` and the new message was without `ts` when a message was forwarded with `instance.send(output, message)` or `flow.trigger(path, message)`
+- improved the performance of `FlowStream`: `$.send()` gives the data of the message to the first receiver without cloning, each next receiver obtains a copy (new data in `$.send(output, data)` is always cloned, `$.send(output, data, true)` forces cloning)
 
 ========================
 0.0.20
