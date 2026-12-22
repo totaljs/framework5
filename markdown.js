@@ -6,12 +6,22 @@ const REG_DASH = /-{2,}/g;
 const REG_TAGS = /<[^>]*>/g;
 const REG_EMPTYCHAR = /\s|\W/;
 const REG_ICONS = /(^|[^\w]):((fab|far|fas|fal|fad|fa|ti)\s(fa|ti)-)?[a-z-]+:([^\w]|$)/g;
-const REG_KEYWORDS = /\{.*?\}\(.*?\)/g;
+const REG_KEYWORDS = /\{([^{}]*)\}\(([^()]*)\)/g;
 const REG_LINKEXTERNAL = /(https|http):\/\//;
 const REG_FORMAT = /__.*?__|_.*?_|\*\*.*?\*\*|\*.*?\*|~~.*?~~|~.*?~/g;
 const REG_ORDERED = /^[a-z|0-9]{1,3}\.\s|^(-|\*|\+)\s/i;
-const REG_ORDEREDSIZE = /^(\s|\t)+/;
-const REG_CODE = /`.*?`/g;
+const REG_ORDEREDSIZE = /^\s+/;
+const REG_CODE = /`[^`]*`/g;
+const REG_URLIFY = /`[^`]*`|(^|(?<!\]\()\s)((?:https?:\/\/|www\.)\S+)/g;
+const REG_AUTOLINK = /&lt;((?:(?!&[lg]t;).)*)&gt;/g;
+const REG_IDTAGS = /<code>[^<]*<\/code>|&lt;((?:(?!&[lg]t;).)*)&gt;/g;
+const REG_DOMAIN = /^[^\s/:]+\.[^\s.]/;
+const REG_WHITE = /\s/;
+const REG_BR = /&lt;br\s*\/?&gt;/gi;
+const REG_TABLELINE = /^[\s|:-]+$/;
+const REG_TOKEN = /\0(\d+)\0/g;
+const REG_TASK = /\[(x|\s)\]/g;
+const REG_NESTED = { '*': /(^|\W)\*\*?[^*]+\*\*?(\W|$)/, '_': /(^|\W)__?[^_]+__?(\W|$)/, '~': /(^|\W)~~?[^~]+~~?(\W|$)/ };
 const REG_ENCODETAGS = /<|>/g;
 const ENCODE = val => '&' + (val === '<' ? 'lt' : 'gt') + ';';
 const REG_NIL = /\0/g;
@@ -56,58 +66,63 @@ function markdown_code(value) {
 	return value ? ('<code>' + value.substring(1, value.length - 1) + '</code>') : '';
 }
 
-function markdown_imagelinks(value) {
-
-	if (!value)
-		return '';
-
-	var end = value.lastIndexOf(')') + 1;
-	var img = value.substring(0, end);
-	var url = markdown_url(value.substring(end + 2, value.length - 1));
-	var label = markdown_links(img);
-	var footnote = label.substring(0, 13);
-
-	if (footnote === '<sup data-id=' || footnote === '<span data-id' || label.substring(0, 9) === '<a href="')
-		return label;
-
-	return '<a href="' + url + '"' + (REG_LINKEXTERNAL.test(url) ? ' target="_blank"' : '') + '>' + label + '</a>';
+function markdown_columns(value) {
+	value = value.trim();
+	return value.substring(1, value.length - (value.length > 1 && value.charAt(value.length - 1) === '|' ? 1 : 0)).split('|');
 }
 
-function markdown_table(value, align, ishead) {
+// The line between the head and the body: |---|:--:|
+function markdown_istableline(value) {
+	return REG_TABLELINE.test(value) && value.indexOf('-') !== -1;
+}
 
-	var columns = value.substring(1, value.length - 1).split('|');
+function markdown_table(value, align, ishead, tokens) {
+
+	var columns = markdown_columns(value);
 	var builder = '';
 
 	for (var i = 0; i < columns.length; i++) {
-		var column = columns[i].trim();
-		if (column.charAt(0) != '-') {
-			var a = align[i];
-			builder += '<' + (ishead ? 'th' : 'td') + (a && a !== 'left' ? (' class="' + a + '"') : '') + '>' + column + '</' + (ishead ? 'th' : 'td') + '>';
-		}
+		var a = align[i];
+		builder += '<' + (ishead ? 'th' : 'td') + (a && a !== 'left' ? (' class="' + a + '"') : '') + '>' + tokens_html(tokens, columns[i].trim()) + '</' + (ishead ? 'th' : 'td') + '>';
 	}
 
 	return '<tr>' + builder + '</tr>';
 }
 
-function markdown_links(value) {
+// Tokens replace generated HTML in the line: "\0index\0", so the next processing can't change it
+function tokens_add(tokens, html, raw) {
+	return '\0' + (tokens.push({ html: html, raw: raw }) - 1) + '\0';
+}
 
-	if (!value)
-		return '';
+// Returns HTML
+function tokens_html(tokens, value, istask) {
+	return tokens.length ? value.replace(REG_TOKEN, function(text, index) {
+		var html = tokens[+index].html;
+		return istask ? html.replace(REG_TASK, '&#91;$1]') : html;
+	}) : value;
+}
 
-	var end = value.lastIndexOf(']');
-	var img = value.charAt(0) === '!';
-	var text = value.substring(img ? 2 : 1, end);
-	var link = value.substring(end + 2, value.length - 1);
+// Returns the original text (for HTML attributes)
+function tokens_raw(tokens, value) {
+	while (value.indexOf('\0') !== -1)
+		value = value.replace(REG_TOKEN, (text, index) => tokens[+index].raw);
+	return value;
+}
+
+// Returns the start tag and the end tag
+function markdown_link(link, text) {
 
 	// footnotes
-	if ((/^#\d+$/).test(link))
-		return (/^\d+$/).test(text) ? '<sup data-id="{0}" class="markdown-footnote">{1}</sup>'.format(link.substring(1), text) : '<span data-id="{0}" class="markdown-footnote">{1}</span>'.format(link.substring(1), text);
+	if ((/^#\d+$/).test(link)) {
+		var tag = (/^\d+$/).test(text) ? 'sup' : 'span';
+		return ['<' + tag + ' data-id="' + link.substring(1) + '" class="markdown-footnote">', '</' + tag + '>'];
+	}
 
 	if (link.isEmail())
-		return '<a href="mailto:' + markdown_attr(link) + '" rel="nofollow">' + text + '</a>';
+		return ['<a href="mailto:' + markdown_attr(link) + '" rel="nofollow">', '</a>'];
 
 	if (link.isPhone())
-		return '<a href="tel:' + markdown_attr(link) + '" rel="nofollow">' + text + '</a>';
+		return ['<a href="tel:' + markdown_attr(link) + '" rel="nofollow">', '</a>'];
 
 	if (link.substring(0, 4) === 'www.')
 		link = 'https://' + link;
@@ -115,14 +130,11 @@ function markdown_links(value) {
 	link = markdown_url(link);
 
 	var nofollow = link.charAt(0) === '@' ? ' rel="nofollow"' : REG_LINKEXTERNAL.test(link) ? ' target="_blank"' : '';
-	return '<a href="' + link + '"' + nofollow + '>' + text + '</a>';
+	return ['<a href="' + link + '"' + nofollow + '>', '</a>'];
 }
 
-function markdown_image(value) {
+function markdown_image(text, link) {
 
-	var end = value.lastIndexOf(']');
-	var text = value.substring(2, end);
-	var link = value.substring(end + 2, value.length - 1);
 	var responsive = 1;
 	var f = text.charAt(0);
 
@@ -138,24 +150,23 @@ function markdown_image(value) {
 	return '<img src="' + markdown_url(link, true) + '" alt="' + markdown_attr(text) + '"' + (responsive === 1 ? ' class="img-responsive"' : responsive === 3 ? ' class="markdown-gallery"' : '') + ' border="0" loading="lazy" />';
 }
 
-function markdown_keywords(value) {
-	var keyword = value.substring(1, value.indexOf('}'));
-	var type = value.substring(value.lastIndexOf('(') + 1, value.lastIndexOf(')'));
-	return '<span class="markdown-keyword" data-type="{0}">{1}</span>'.format(markdown_attr(type), keyword);
-}
+// <https://www.totaljs.com>, <info@totaljs.com>
+function markdown_autolink(value) {
 
-function markdown_links2(value) {
-
-	value = value.substring(4, value.length - 4);
-
-	let url = value;
+	var url;
 
 	if (value.isEmail())
 		url = 'mailto:' + value;
 	else if (value.isPhone())
 		url = 'tel:' + value;
-	else if (!REG_LINKEXTERNAL.test(value))
-		url = 'http://' + url;
+	else if (REG_WHITE.test(value))
+		return '';
+	else if (REG_LINKSAFE.test(value))
+		url = value;
+	else if (REG_DOMAIN.test(value))
+		url = 'http://' + value;
+	else
+		return '';
 
 	return '<a href="' + markdown_url(url) + '" target="_blank">' + value + '</a>';
 }
@@ -167,36 +178,40 @@ function markdown_format(value, index, text) {
 
 	if ((!p || REG_EMPTYCHAR.test(p)) && (!n || REG_EMPTYCHAR.test(n))) {
 
+		var c = value.charAt(0);
+		var count = value.charAt(1) === c ? 2 : 1;
+		var inner = value.substring(count, value.length - count);
 		var beg = '';
 		var end = '';
 		var tag;
 
-		if (value.indexOf('*') !== -1) {
+		// Own formatting or formatting inside, not e.g. "snake_case"
+		if (c === '*' || REG_NESTED['*'].test(inner)) {
 			tag = value.indexOf('**') === -1 ? 'em' : 'strong';
 			beg += '<' + tag + '>';
 			end = '</' + tag + '>' + end;
 		}
 
-		if (value.indexOf('_') !== -1) {
+		if (c === '_' || REG_NESTED['_'].test(inner)) {
 			tag = value.indexOf('__') === -1 ? 'u' : 'b';
 			beg += '<' + tag + '>';
 			end = '</' + tag + '>' + end;
 		}
 
-		if (value.indexOf('~') !== -1) {
+		if (c === '~' || REG_NESTED['~'].test(inner)) {
 			beg += '<strike>';
 			end = '</strike>' + end;
 		}
 
-		var count = value.charAt(1) === value.charAt(0) ? 2 : 1;
-		return beg + value.substring(count, value.length - count) + end;
+		return beg + inner + end;
 	}
 
 	return value;
 }
 
 function markdown_id(prefix, value) {
-	value = value.replace(REG_TAGS, '');
+	// "<value>" outside of the code is used without brackets
+	value = value.replace(REG_IDTAGS, (text, tag) => tag == null ? text : tag).replace(REG_TAGS, '');
 	return prefix + value.slug().replace(REG_DASH, '-');
 }
 
@@ -222,16 +237,24 @@ function markdown_icon(value) {
 }
 
 function markdown_urlify(str) {
-	return str.replace(/(^|\s)+(((https?:\/\/)|(www\.))[^\s]+)/g, function(url, b, c) {
-		var len = url.length;
-		var l = url.charAt(len - 1);
-		var f = url.charAt(0);
-		if (l === '.' || l === ',')
-			url = url.substring(0, len - 1);
-		else
-			l = '';
-		url = (c === 'www.' ? 'http://' + url : url).trim();
-		return (f.charCodeAt(0) < 40 ? f : '') + '[' + url + '](' + url + ')' + l;
+	return str.replace(REG_URLIFY, function(text, space, url) {
+
+		// inline code
+		if (!url)
+			return text;
+
+		var end = url.length;
+
+		while (end) {
+			var c = url.charAt(end - 1);
+			if (c === '.' || c === ',' || (c === ')' && url.indexOf('(') === -1))
+				end--;
+			else
+				break;
+		}
+
+		var tmp = url.substring(0, end);
+		return space + '[' + tmp + '](' + tmp + ')' + url.substring(end);
 	});
 }
 
@@ -279,10 +302,7 @@ function parseul(builder) {
 		var arr = ul[key];
 		var lines = [];
 		var tags = [];
-		var prev = null;
-		var diff = null;
-		var init = false;
-		var tmp = null;
+		var offsets = [];
 
 		for (var i = 0; i < arr.length; i++) {
 
@@ -290,35 +310,25 @@ function parseul(builder) {
 			var beg = li.type === 'ul' ? '<ul>' : li.type === 'o1' ? '<ol type="1">' : '<ol type="a">';
 			var end = li.type === 'ul' ? '</ul>' : '</ol>';
 
-			var diff = li.offset - (prev ? prev.offset : 0);
-
-			// Init
-			if (!init) {
-				init = true;
+			if (!i) {
 				lines.push(beg);
 				tags.push(end);
-			}
-
-			if (diff > 0) {
-				var last = lines[lines.length - 1];
-				last = last.replace(/<\/li>$/, '');
-				lines[lines.length - 1] = last;
+				offsets.push(li.offset);
+			} else if (li.offset > offsets[offsets.length - 1]) {
+				// A nested list belongs to the previous item
+				lines[lines.length - 1] = lines[lines.length - 1].replace(/<\/li>$/, '');
 				tags.push(end + '</li>');
+				offsets.push(li.offset);
 				lines.push(beg);
-				lines.push(li.line);
-			} else if (diff < 0) {
-				while (diff < 0) {
-					tmp = tags.pop();
-					lines.push(tmp);
-					diff++;
-				}
-				lines.push(li.line);
 			} else {
-				lines.push(li.line);
+				while (offsets.length > 1 && li.offset <= offsets[offsets.length - 2]) {
+					offsets.pop();
+					lines.push(tags.pop());
+				}
+				offsets[offsets.length - 1] = Math.min(li.offset, offsets[offsets.length - 1]);
 			}
 
-			prev = li;
-
+			lines.push(li.line);
 		}
 
 		while (tags.length)
@@ -330,131 +340,119 @@ function parseul(builder) {
 	return output;
 }
 
-function formatline(line) {
-	var tmp = [];
-	return line.replace(REG_CODE, function(text) {
-		tmp.push(text);
-		return '\0';
-	}).replace(REG_FORMAT, markdown_format).replace(REG_NIL, () => markdown_code(tmp.shift()));
+function codescope(line, tokens, formatting) {
+	return line.indexOf('`') === -1 ? line : line.replace(REG_CODE, text => tokens_add(tokens, formatting === false ? text : markdown_code(text), text));
 }
 
-function imagescope(val) {
+function formatline(line) {
+	var tokens = [];
+	return tokens_html(tokens, codescope(line, tokens).replace(REG_FORMAT, markdown_format));
+}
 
-	var beg = -1;
-	var can = false;
-	var n;
+// Returns indexes of closing parentheses
+function parentheses(val) {
+
+	var output = {};
+	var stack = [];
 
 	for (var i = 0; i < val.length; i++) {
-		var c = val.charAt(i);
-
-		if (c === '[') {
-			beg = i;
-			can = false;
-			continue;
-		}
-
-		if (c === ']') {
-
-			can = false;
-
-			if (beg === -1)
-				continue;
-
-			n = val.charAt(i + 1);
-
-			// maybe a link mistake
-			if (n === ' ')
-				n = val.charAt(i + 2);
-
-			// maybe a link
-			can = n === '(';
-		}
-
-		if (beg > -1 && can && c === ')') {
-			n = val.charAt(beg - 1);
-			var tmp = val.substring(beg - (n === '!' ? 1 : 0), i + 1);
-			if (tmp.charAt(0) === '!')
-				val = val.replace(tmp, markdown_image(tmp));
-			can = false;
-			beg = -1;
-		}
+		var c = val.charCodeAt(i);
+		if (c === 40)
+			stack.push(i);
+		else if (c === 41 && stack.length)
+			output[stack.pop()] = i;
 	}
 
-	return val;
+	return output;
 }
 
-function linkscope(val, index, callback) {
+// Finds all [text](link) and ![text](link), the method "fn(text, link, image, raw)" returns a replacement or null
+function linkscope(val, onlyimages, fn) {
 
+	if (val.indexOf('](') === -1 && val.indexOf('] (') === -1)
+		return val;
+
+	var pairs = parentheses(val);
+	var last = val.lastIndexOf(')');
+	var output = '';
+	var pos = 0;
 	var beg = -1;
-	var beg2 = -1;
-	var can = false;
-	var skip = false;
-	var find = false;
-	var n;
 
-	for (var i = index; i < val.length; i++) {
-		var c = val.charAt(i);
+	for (var i = 0; i < last; i++) {
 
-		if (c === '[') {
+		var c = val.charCodeAt(i);
+
+		if (c === 91) {
 			beg = i;
-			can = false;
-			find = true;
 			continue;
 		}
 
-		var codescope = val.substring(i, i + 6);
-
-		if (skip && codescope === '</code') {
-			skip = false;
-			i += 7;
+		if (c !== 93 || beg === -1)
 			continue;
+
+		// maybe a link mistake: [text] (link)
+		var index = i + (val.charAt(i + 1) === ' ' ? 2 : 1);
+		if (val.charAt(index) !== '(')
+			continue;
+
+		var end = pairs[index] || val.indexOf(')', index);
+		if (end === -1)
+			break;
+
+		var image = beg > pos && val.charAt(beg - 1) === '!';
+
+		if (image || !onlyimages) {
+			var start = beg - (image ? 1 : 0);
+			output += val.substring(pos, start) + fn(val.substring(beg + 1, i), val.substring(index + 1, end), image, val.substring(start, end + 1), val.substring(i, end + 1));
+			pos = end + 1;
+			i = end;
+		} else {
+			// Images can't be in the address
+			i = end;
 		}
 
-		if (skip)
-			continue;
+		beg = -1;
+	}
 
-		if (!find && codescope === '<code>') {
-			skip = true;
-			continue;
-		}
+	return pos ? (output + val.substring(pos)) : val;
+}
 
-		var il = val.substring(i, i + 4);
+// Processes inline elements, generated HTML is stored in tokens
+function inline(line, opt, tokens) {
 
-		if (il === '&lt;') {
-			beg2 = i;
-			continue;
-		} else if (beg2 > -1 && il === '&gt;') {
-			callback(val.substring(beg2, i + 4), true);
-			beg2 = -1;
-			continue;
-		}
+	line = codescope(line, tokens, opt.formatting);
 
-		if (c === ']') {
+	if (opt.images !== false)
+		line = linkscope(line, true, (text, link, image, raw) => tokens_add(tokens, markdown_image(tokens_raw(tokens, text), tokens_raw(tokens, link)), raw));
 
-			can = false;
-			find = false;
+	if (opt.links !== false) {
 
-			if (beg === -1)
-				continue;
+		line = linkscope(line, false, function(text, link, image, raw, rawend) {
+			var tag = markdown_link(tokens_raw(tokens, link), text);
+			// The address can't be formatted
+			if (text === link)
+				text = tokens_add(tokens, tokens_html(tokens, text), text);
+			return tokens_add(tokens, tag[0], image ? '![' : '[') + text + tokens_add(tokens, tag[1], rawend);
+		});
 
-			n = val.charAt(i + 1);
-
-			// maybe a link mistake
-			if (n === ' ')
-				n = val.charAt(i + 2);
-
-			// maybe a link
-			can = n === '(';
-		}
-
-		if (beg > -1 && can && c === ')') {
-			n = val.charAt(beg - 1);
-			callback(val.substring(beg - (n === '!' ? 1 : 0), i + 1));
-			can = false;
-			find = false;
-			beg = -1;
+		if (line.indexOf('&lt;') !== -1) {
+			line = line.replace(REG_AUTOLINK, function(text, value) {
+				var html = markdown_autolink(tokens_raw(tokens, value));
+				return html ? tokens_add(tokens, html, text) : text;
+			});
 		}
 	}
+
+	if (opt.keywords !== false)
+		line = line.replace(REG_KEYWORDS, (text, keyword, type) => tokens_add(tokens, '<span class="markdown-keyword" data-type="' + markdown_attr(tokens_raw(tokens, type)) + '">', '{') + keyword + tokens_add(tokens, '</span>', '}(' + type + ')'));
+
+	if (opt.formatting !== false)
+		line = line.replace(REG_FORMAT, markdown_format);
+
+	if (opt.icons !== false)
+		line = line.replace(REG_ICONS, markdown_icon);
+
+	return line;
 }
 
 String.prototype.markdown = function(opt, nested) {
@@ -481,7 +479,7 @@ String.prototype.markdown = function(opt, nested) {
 	// opt.bookmarks = true;
 	// opt.prefix = '';
 
-	var str = this;
+	var str = this.replace(REG_NIL, '');
 
 	if (!opt)
 		opt = {};
@@ -489,10 +487,10 @@ String.prototype.markdown = function(opt, nested) {
 	if (opt.bookmarks == null)
 		opt.bookmarks = true;
 
-	var lines = str.split('\n');
+	var lines = str.split(/\r?\n/);
 	var builder = [];
-	var ul = [];
-	var table = false;
+	var table = null;
+	var tokens;
 	var iscode = false;
 	var isblock = false;
 	var ishead = 0;
@@ -508,45 +506,53 @@ String.prototype.markdown = function(opt, nested) {
 	if (opt.linetag == null)
 		opt.linetag = 'p';
 
-	var closeul = function() {
-		while (ul.length) {
-			var text = ul.pop();
-			builder.push('</' + text + '>');
+	var closetable = function() {
+		if (table) {
+			table = null;
+			if (opt.tables !== false)
+				builder.push('</tbody></table>');
 		}
 	};
 
-	var linkreplace = function(text, inline) {
-		if (inline)
-			opt.$line = opt.$line.replace(text, markdown_links2);
-		else if (opt.images !== false)
-			opt.$line = opt.$line.replace(text, markdown_imagelinks);
-		else
-			opt.$line = opt.$line.replace(text, text => markdown_links(text, opt.images));
+	var closecode = function() {
+		iscode = false;
+		if (opt.code !== false) {
+			// Empty code
+			tmp && builder.push(tmp);
+			builder[builder.length - 1] += '</code></pre></div>';
+		}
+		tmp = '';
 	};
 
 	for (var i = 0; i < lines.length; i++) {
 
 		lines[i] = lines[i].replace(REG_ENCODETAGS, ENCODE);
 
+		var three = lines[i].substring(0, 3);
+
+		if (iscode) {
+			if (three === '```')
+				closecode();
+			else if (opt.code !== false) {
+				builder.push(tmp + lines[i]);
+				tmp = '';
+			}
+			continue;
+		}
+
 		if (!lines[i]) {
 
 			if (opt.emptynewline !== false && !lines[i - 1])
 				builder.push('<br />');
 
-			if (table) {
-				table = null;
-				if (opt.tables !== false)
-					builder.push('</tbody></table>');
-			}
-
-			closeul();
+			closetable();
 			builder.push('');
 			continue;
 		}
 
-		var three = lines[i].substring(0, 3);
+		if (three === ':::' || three === '===') {
 
-		if (!iscode && (three === ':::' || (three === '==='))) {
+			closetable();
 
 			if (isblock) {
 				if (opt.blocks !== false)
@@ -556,7 +562,6 @@ String.prototype.markdown = function(opt, nested) {
 				continue;
 			}
 
-			closeul();
 			isblock = true;
 			if (opt.blocks !== false) {
 				line = lines[i].substring(3).trim();
@@ -577,33 +582,16 @@ String.prototype.markdown = function(opt, nested) {
 		}
 
 		if (three === '```') {
-
-			if (iscode) {
-				if (opt.code !== false)
-					builder[builder.length - 1] += '</code></pre></div>';
-				iscode = false;
-				continue;
-			}
-
-			closeul();
+			closetable();
 			iscode = true;
-			if (opt.code !== false)
-				tmp = '<div class="markdown-code markdown-line hidden"><pre class="noscrollbar"><code class="lang-{0}">'.format(markdown_attr(lines[i].substring(3)));
-			continue;
-		}
-
-		if (iscode) {
-			if (opt.code !== false)
-				builder.push(tmp + lines[i]);
-			if (tmp)
-				tmp = '';
+			tmp = '<div class="markdown-code markdown-line hidden"><pre class="noscrollbar"><code class="lang-{0}">'.format(markdown_attr(lines[i].substring(3).trim()));
 			continue;
 		}
 
 		line = lines[i];
 
 		if (opt.br !== false)
-			line = line.replace(/&lt;br(\s\/)?&gt;/g, '<br />');
+			line = line.replace(REG_BR, '<br />');
 
 		if (line.length > 10 && opt.urlify !== false && opt.links !== false)
 			line = markdown_urlify(line);
@@ -611,88 +599,59 @@ String.prototype.markdown = function(opt, nested) {
 		if (opt.custom)
 			line = opt.custom(line);
 
-		if (line.length > 2 && line !== '***' && line !== '---') {
+		tokens = [];
 
-			if (opt.formatting !== false)
-				line = formatline(line);
-
-			if (opt.images !== false)
-				line = imagescope(line);
-
-			if (opt.links !== false) {
-				opt.$line = line;
-				linkscope(line, 0, linkreplace);
-				line = opt.$line;
-			}
-
-			if (opt.keywords !== false)
-				line = line.replace(REG_KEYWORDS, markdown_keywords);
-
-			if (opt.icons !== false)
-				line = line.replace(REG_ICONS, markdown_icon);
-		}
-
-		if (!line) {
-			if (table) {
-				table = null;
-				if (opt.tables !== false)
-					builder.push('</tbody></table>');
-			}
-		}
-
-		if (line === '' && lines[i - 1] === '') {
-			closeul();
-			if (opt.emptynewline !== false)
-				builder.push('<br />');
-			continue;
-		}
+		if (line.length > 2 && line !== '***' && line !== '---')
+			line = inline(line, opt, tokens);
 
 		if (line[0] === '|') {
-			closeul();
 
 			if (!table) {
-				var next = lines[i + 1];
+
+				var next = lines[i + 1] || '';
+
 				if (next[0] === '|') {
-					if (next.indexOf('--') === -1) {
-						if (opt.tables !== false)
-							builder.push('<table class="table table-bordered"><thead>');
-						table = [];
-						ishead = 2;
-					} else {
-						table = [];
-						var columns = next.substring(1, next.length - 1).split('|');
-						for (var j = 0; j < columns.length; j++) {
-							var column = columns[j].trim();
-							var align = 'left';
-							if (column.charAt(column.length - 1) === ':')
-								align = column[0] === ':' ? 'center' : 'right';
-							table.push(align);
+
+					table = [];
+					ishead = 2;
+
+					if (markdown_istableline(next)) {
+						for (let column of markdown_columns(next)) {
+							column = column.trim();
+							table.push(column.charAt(column.length - 1) === ':' ? (column[0] === ':' ? 'center' : 'right') : 'left');
 						}
-						if (opt.tables !== false)
-							builder.push('<table class="table table-bordered"><thead>');
 						ishead = 1;
 						i++;
 					}
-				} else
+
+					if (opt.tables !== false)
+						builder.push('<table class="table table-bordered"><thead>');
+
+				} else if (opt.tables === false)
 					continue;
 			}
 
-			if (opt.tables !== false) {
-				if (ishead === 1)
-					builder.push(markdown_table(line, table, true) + '</thead><tbody>');
-				else if (ishead === 2)
-					builder.push('<tbody>' + markdown_table(line, table));
-				else
-					builder.push(markdown_table(line, table));
-			}
+			// One line isn't a table, it's processed as a text
+			if (table) {
 
-			ishead = 0;
-			continue;
+				if (opt.tables !== false && (ishead || line.indexOf('--') === -1 || !markdown_istableline(line))) {
+					if (ishead === 1)
+						builder.push(markdown_table(line, table, true, tokens) + '</thead><tbody>');
+					else if (ishead === 2)
+						builder.push('<tbody>' + markdown_table(line, table, false, tokens));
+					else
+						builder.push(markdown_table(line, table, false, tokens));
+				}
+
+				ishead = 0;
+				continue;
+			}
 		}
 
-		if (line.charAt(0) === '#') {
+		closetable();
+		line = tokens_html(tokens, line, opt.ul !== false && REG_ORDERED.test(line.trim()));
 
-			closeul();
+		if (line.charAt(0) === '#') {
 
 			if (line.substring(0, 2) === '# ') {
 				tmp = line.substring(2).trim();
@@ -788,7 +747,7 @@ String.prototype.markdown = function(opt, nested) {
 
 			var size = line.match(REG_ORDEREDSIZE);
 			if (size)
-				size = size[0].length;
+				size = size[0].replace(/\t/g, '    ').length;
 			else
 				size = 0;
 
@@ -808,7 +767,6 @@ String.prototype.markdown = function(opt, nested) {
 			builder.push('\0' + (ultype === 'ol' ? ('o' + ((/\d+\./).test(tmpline) ? '1' : 'a')) : 'ul') + size + '<li data-line="{0}" class="markdown-line{1}">'.format(i, istask ? ' markdown-task' : '') + tmpval.replace(/\[x\]/g, '<i class="ti ti-check-square green"></i>').replace(/\[\s\]/g, '<i class="ti ti-square"></i>') + '</li>');
 
 		} else {
-			closeul();
 			if (line) {
 				line = line.trim();
 				if (opt.html)
@@ -818,10 +776,11 @@ String.prototype.markdown = function(opt, nested) {
 		}
 	}
 
-	closeul();
+	closetable();
+	iscode && closecode();
 
-	table && opt.tables !== false && builder.push('</tbody></table>');
-	iscode && opt.code !== false && builder.push('</code></pre>');
+	if (isblock && opt.blocks !== false)
+		builder[builder.length - 1] += '</div></div>';
 
 	builder = parseul(builder);
 	return (opt.wrap ? ('<div class="markdown' + (nested ? '' : ' markdown-container') + '">') : '') + builder.join('\n').replace(/\t/g, '    ') + (opt.wrap ? '</div>' : '');
