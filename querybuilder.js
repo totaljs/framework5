@@ -13,6 +13,16 @@ var LANGUAGE_PREFIX = '';
 
 function QueryBuilderOptions() {}
 
+// The checksum is computed only when an adapter reads it
+Object.defineProperty(QueryBuilderOptions.prototype, 'checksum', {
+	get: function() {
+		return this.$checksum ? HASH(this.$checksum).toString(36) : '';
+	},
+	set: function(value) {
+		this.$checksum = value;
+	}
+});
+
 function Controller(singleton) {
 	if (!singleton) {
 		let t = this;
@@ -42,8 +52,6 @@ function DB(conn) {
 function execdb(db) {
 	var conn = F.querybuilders[db.conn] || F.querybuilders['*'];
 	if (conn) {
-		if (db.options.checksum)
-			db.options.checksum = HASH(db.options.checksum).toString(36);
 		conn.call(db, db.options, (err, response) => db.evaluate(err, response));
 	} else
 		db.evaluate('Database is not initialized');
@@ -55,7 +63,7 @@ function QueryBuilder(main, table, exec) {
 
 	t.main = main;
 	t.options = main.options;
-	t.options.checksum = '';
+	t.options.$checksum = '';
 	t.options.table = table;
 	t.options.exec = exec;
 	t.filter = t.options.filter;
@@ -460,13 +468,16 @@ DBP.evaluate = function(err, response) {
 		response.pages = Math.ceil(response.count / t.options.take);
 	}
 
-	if (t.controller) {
-		t.controller.error = err;
+	// The global "DATA" has no commands: it would keep the last response in the memory
+	var controller = t.controller && t.controller.commands ? t.controller : null;
+
+	if (controller) {
+		controller.error = err;
 		if (!t.$nobind) {
 			if (t.output)
-				t.controller.response[t.output] = response;
+				controller.response[t.output] = response;
 			else
-				t.controller.response = response;
+				controller.response = response;
 		}
 	}
 
@@ -481,7 +492,7 @@ DBP.evaluate = function(err, response) {
 	}
 
 	t.callback && t.callback(err, response);
-	t.controller && setImmediate(t.controller.next, t.controller);
+	controller && setImmediate(controller.next, controller);
 };
 
 QBP.audit = function($, message, type) {
@@ -617,7 +628,7 @@ QBP.where = function(name, comparer, value) {
 			break;
 	}
 
-	t.options.checksum += (t.options.checksum ? ' ' : '') + 'where' + comparer + name;
+	t.options.$checksum += (t.options.$checksum ? ' ' : '') + 'where' + comparer + name;
 	t.filter.push({ type: 'where', name: name, comparer: comparer, value: value });
 	return t;
 };
@@ -631,7 +642,7 @@ QBP.array = function(name, comparer, value) {
 		comparer = '&&';
 	}
 
-	t.options.checksum += (t.options.checksum ? ' ' : '') + 'array' + comparer + name;
+	t.options.$checksum += (t.options.$checksum ? ' ' : '') + 'array' + comparer + name;
 	t.filter.push({ type: 'array', name: name, comparer: comparer, value: value });
 	return t;
 };
@@ -686,19 +697,20 @@ QBP.page = function(page, limit) {
 
 QBP.paginate = function(page, limit, maxlimit) {
 
-	var limit2 = +(limit || 0);
-	var page2 = (+(page || 0)) - 1;
+	// Both values can be from the URL address: only positive integers are allowed
+	var limit2 = Math.floor(+limit);
+	var page2 = Math.floor(+page) - 1;
 
-	if (page2 < 0)
+	if (!Number.isSafeInteger(page2) || page2 < 0)
 		page2 = 0;
 
 	if (maxlimit && limit2 > maxlimit)
 		limit2 = maxlimit;
 
-	if (!limit2)
+	if (!Number.isSafeInteger(limit2) || limit2 < 1)
 		limit2 = maxlimit;
 
-	this.options.skip = page2 * limit2;
+	this.options.skip = limit2 ? (page2 * limit2) : 0;
 	this.options.take = limit2;
 	return this;
 };
@@ -726,7 +738,7 @@ QBP.in = function(name, value, id) {
 	if (!(value instanceof Array))
 		value = [value];
 
-	t.options.checksum += (t.options.checksum ? ' ' : '') + 'in=' + name;
+	t.options.$checksum += (t.options.$checksum ? ' ' : '') + 'in=' + name;
 	t.filter.push({ type: 'in', name: name, value: value });
 	return t;
 };
@@ -744,14 +756,14 @@ QBP.notin = function(name, value, id) {
 	if (!(value instanceof Array))
 		value = [value];
 
-	t.options.checksum += (t.options.checksum ? ' ' : '') + 'notin=' + name;
+	t.options.$checksum += (t.options.$checksum ? ' ' : '') + 'notin=' + name;
 	t.filter.push({ type: 'notin', name: name, value: value });
 	return t;
 };
 
 QBP.between = function(name, a, b) {
 	var t = this;
-	t.options.checksum += (t.options.checksum ? ' ' : '') + 'between=' + name;
+	t.options.$checksum += (t.options.$checksum ? ' ' : '') + 'between=' + name;
 	t.filter.push({ type: 'between', name: name, a: a, b: b });
 	return t;
 };
@@ -760,12 +772,12 @@ QBP.or = function(callback) {
 	var t = this;
 	var filter = t.filter;
 	t.filter = [];
-	t.options.checksum += (t.options.checksum ? ' ' : '') + 'or(';
+	t.options.$checksum += (t.options.$checksum ? ' ' : '') + 'or(';
 	callback.call(t, t);
 	if (t.filter.length) {
 		filter.push({ type: 'or', value: t.filter });
 	}
-	t.options.checksum += ')';
+	t.options.$checksum += ')';
 	t.filter = filter;
 	return t;
 };
@@ -797,7 +809,7 @@ QBP.month = function(name, comparer, value) {
 		comparer = '=';
 	}
 
-	t.options.checksum += (t.options.checksum ? ' ' : '') + 'month' + comparer + name;
+	t.options.$checksum += (t.options.$checksum ? ' ' : '') + 'month' + comparer + name;
 	t.filter.push({ type: 'month', name: name, comparer: comparer, value: value });
 	return t;
 };
@@ -810,7 +822,7 @@ QBP.day = function(name, comparer, value) {
 		comparer = '=';
 	}
 
-	t.options.checksum += (t.options.checksum ? ' ' : '') + 'day' + comparer + name;
+	t.options.$checksum += (t.options.$checksum ? ' ' : '') + 'day' + comparer + name;
 	t.filter.push({ type: 'day', name: name, comparer: comparer, value: value });
 	return t;
 };
@@ -823,7 +835,7 @@ QBP.year = function(name, comparer, value) {
 		comparer = '=';
 	}
 
-	t.options.checksum += (t.options.checksum ? ' ' : '') + 'year' + comparer + name;
+	t.options.$checksum += (t.options.$checksum ? ' ' : '') + 'year' + comparer + name;
 	t.filter.push({ type: 'year', name: name, comparer: comparer, value: value });
 	return t;
 };
@@ -836,7 +848,7 @@ QBP.hour = function(name, comparer, value) {
 		comparer = '=';
 	}
 
-	t.options.checksum += (t.options.checksum ? ' ' : '') + 'hour' + comparer + name;
+	t.options.$checksum += (t.options.$checksum ? ' ' : '') + 'hour' + comparer + name;
 	t.filter.push({ type: 'hour', name: name, comparer: comparer, value: value });
 	return t;
 };
@@ -849,28 +861,28 @@ QBP.minute = function(name, comparer, value) {
 		comparer = '=';
 	}
 
-	t.options.checksum += (t.options.checksum ? ' ' : '') + 'minute' + comparer + name;
+	t.options.$checksum += (t.options.$checksum ? ' ' : '') + 'minute' + comparer + name;
 	t.filter.push({ type: 'minute', name: name, comparer: comparer, value: value });
 	return t;
 };
 
 QBP.search = function(name, value, where) {
 	var t = this;
-	t.options.checksum += (t.options.checksum ? ' ' : '') + 'search=' + name + '=' + (where || '');
+	t.options.$checksum += (t.options.$checksum ? ' ' : '') + 'search=' + name + '=' + (where || '');
 	t.filter.push({ type: 'search', name: name, comparer: where, value: value });
 	return t;
 };
 
 QBP.contains = function(name) {
 	var t = this;
-	t.options.checksum += (t.options.checksum ? ' ' : '') + 'contains=' + name;
+	t.options.$checksum += (t.options.$checksum ? ' ' : '') + 'contains=' + name;
 	t.filter.push({ type: 'contains', name: name });
 	return t;
 };
 
 QBP.empty = function(name) {
 	var t = this;
-	t.options.checksum += (t.options.checksum ? ' ' : '') + 'empty=' + name;
+	t.options.$checksum += (t.options.$checksum ? ' ' : '') + 'empty=' + name;
 	t.filter.push({ type: 'empty', name: name });
 	return t;
 };
@@ -898,7 +910,7 @@ var convert = function(value, type) {
 				index = value.indexOf('.');
 				if (index !== -1) {
 					tmp = value.split('.');
-					value = NOW.getFullYear() + '-' + (tmp[1].length > 1 ? '' : '0') + tmp[0] + '-' + (tmp[0].length > 1 ? '' : '0') + tmp[1];
+					value = NOW.getFullYear() + '-' + (tmp[1].length > 1 ? '' : '0') + tmp[1] + '-' + (tmp[0].length > 1 ? '' : '0') + tmp[0]; // day.month
 				} else {
 					index = value.indexOf(':');
 					if (index !== -1) {
@@ -1140,10 +1152,11 @@ QBP.autoquery = function(query, schema, defsort, maxlimit) {
 
 	if (!allowed) {
 
-		let obj = {};
+		// Without a prototype: names from the URL address (e.g. "constructor") can't match
+		let obj = Object.create(null);
 		let arr = [];
 		let filter = [];
-		let localized = {};
+		let localized = Object.create(null);
 
 		if (schema.charAt(0) === '@') {
 			let jschema = F.jsonschemas[schema.substring(1)];
@@ -1170,7 +1183,7 @@ QBP.autoquery = function(query, schema, defsort, maxlimit) {
 		allowed = F.temporary.querybuilders[key] = { keys: arr, meta: obj, filter: filter, fields: localized };
 	}
 
-	let fields = query.fields;
+	let fields = typeof(query.fields) === 'string' ? query.fields : '';
 	let fieldscount = 0;
 
 	t.options.fields = t.options.fields ? t.options.fields.slice(0) : [];
@@ -1195,7 +1208,7 @@ QBP.autoquery = function(query, schema, defsort, maxlimit) {
 			t.gridfilter(item.name, query, item.type, allowed.fields[item.name]);
 	}
 
-	if (query.sort) {
+	if (query.sort && typeof(query.sort) === 'string') {
 
 		tmp = query.sort.split(',');
 		let count = 0;
@@ -1238,7 +1251,7 @@ QBP.autoqueryjson = function($, column, schema, defsort, maxlimit) {
 
 	if (!allowed) {
 
-		let fields = {};
+		let fields = Object.create(null);
 		let filter = [];
 
 		for (let field of schema.split(',').trim()) {
@@ -1261,7 +1274,7 @@ QBP.autoqueryjson = function($, column, schema, defsort, maxlimit) {
 
 	t.options.fields = t.options.fields ? t.options.fields.slice(0) : [];
 
-	if (query.fields) {
+	if (query.fields && typeof(query.fields) === 'string') {
 		for (let field of query.fields.replace(REG_FIELDS_CLEANER, '').split(',')) {
 			if (allowed.fields[field]) {
 				t.options.fields.push(allowed.fields[field]);
@@ -1278,7 +1291,7 @@ QBP.autoqueryjson = function($, column, schema, defsort, maxlimit) {
 	for (let item of allowed.filter)
 		t.gridfilter(item.name, query, item.type, allowed.fields[item.name]);
 
-	if (query.sort) {
+	if (query.sort && typeof(query.sort) === 'string') {
 
 		let count = 0;
 
@@ -1330,7 +1343,7 @@ QBP.permit = function(name, type, value, userid, required) {
 		}
 	}
 
-	t.options.checksum += (t.options.checksum ? ' ' : '') + 'permit' + type + arr.join('');
+	t.options.$checksum += (t.options.$checksum ? ' ' : '') + 'permit' + type + arr.join('');
 	t.filter.push({ type: 'permit', name: name, value: arr, userid: userid, required: required != false });
 
 	return t;

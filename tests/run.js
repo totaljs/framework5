@@ -64,6 +64,7 @@ tests.push('common/filestorage-safety.js');
 tests.push('common/filestorage-log.js');
 tests.push('common/jsonschema.js');
 tests.push('common/nosql-writes.js');
+tests.push('common/querybuilder-input.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');

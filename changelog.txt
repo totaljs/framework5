@@ -95,6 +95,11 @@
 - improved performance of NoSQL: `count()` without a filter doesn't parse documents
 - fixed NoSQL: `update()` added a space to texts with `":true` (e.g. a stringified JSON)
 - fixed NoSQL: a new document was joined with the last one when the file didn't end with a new line
+- improved performance of QueryBuilder: `options.checksum` is computed only when an adapter reads it
+- fixed QueryBuilder: the global `DATA` kept the last response in the memory
+- fixed `QueryBuilder.paginate()`, `autoquery()` and `autoqueryjson()`: a negative `limit` bypassed the max. limit, only positive integers are accepted in `limit` and `page` __important__
+- fixed `QueryBuilder.autoquery()` and `autoqueryjson()`: names such as `constructor` and arrays in `sort` and `fields` are ignored
+- fixed `QueryBuilder.gridfilter()`: a date without a year (e.g. `25.3`) is parsed as `day.month`
 
 ========================
 0.0.20

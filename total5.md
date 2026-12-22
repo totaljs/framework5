@@ -1433,7 +1433,7 @@ builder.or(function() {
 builder.sort('dtcreated', true);           // true / 'desc' → DESC
 builder.take(50);
 builder.skip(50);
-builder.paginate(page, limit, maxlimit);
+builder.paginate(page, limit, maxlimit);   // invalid page → 1, invalid limit → maxlimit
 builder.error(404);                        // error when nothing was found / changed
 builder.error('@(Already exists)', true);  // reverse: error when a row exists
 builder.autoquery(query, schema, default_sort, default_maxlimit);
