@@ -134,6 +134,13 @@
 - fixed `U.aistreamer()`: CRLF, comments, events, invalid messages and the last message without a new line, calling without a chunk ends the stream
 - fixed `U.filestreamer()`: an unreadable file returns an error, percentage for symlinks
 - fixed `Chunker`: `load()` reads own files only, errors of writing are returned in `each(onItem, onEnd)`, `destroy()` removes all files and reading doesn't wait 300 ms
+- improved performance of `PROXYSERVER()` and `PROXYCLIENT()`: small and already compressed content is not compressed again (2x more requests)
+- improved `PROXYSERVER()` and `PROXYCLIENT()`: a slow browser or target pauses reading of the source, so large files don't fill the memory
+- added a token: `PROXYSERVER(endpoint, socketendpoint, logger, [token])`, `PROXYCLIENT(server, port, logger, [token])` and `total5 proxy <server_endpoint> <port> <token>`
+- fixed `PROXYSERVER()`: a closed browser closes the request in the target, a lost tunnel or an unavailable target returns `502`, interrupted responses are not completed
+- fixed `PROXYSERVER()`: another client doesn't disconnect the current one, a client without a response to ping is replaced
+- improved binary WebSocket: `client.send(buffer, true)` sends the message without a compression
+- fixed `WEBSOCKETCLIENT()`: incomplete data from the previous connection damaged messages after reconnecting
 
 ========================
 0.0.20

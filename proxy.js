@@ -2,127 +2,234 @@
 // The MIT License
 // Copyright 2017-2026 (c) Peter Širka <petersirka@gmail.com>
 
+// Protocol: 1 byte type, 4 bytes request ID (UInt32BE) and data
+// 0: init, 1: data, 2: end, 3: error, 4: abort, 5: pause, 6: resume
+// Unknown types are ignored, so older versions of the client/server are compatible (without the flow control)
+const TYPE_INIT = 0;
+const TYPE_DATA = 1;
+const TYPE_END = 2;
+const TYPE_ERROR = 3;
+const TYPE_ABORT = 4;
+const TYPE_PAUSE = 5;
+const TYPE_RESUME = 6;
+
+// Max. size of unsent data in the tunnel, then reading of the source is paused
+const MAXBUFFER = 1024 * 1024 * 2;
+const MAXPENDING = 16;
+const MINCOMPRESS = 1024;
+
+const REG_COMPRESSIBLE = /text\/|json|javascript|xml|x-www-form-urlencoded/i;
+const REG_EVENTSTREAM = /event-stream/i;
+
+function log() {
+	let arr = [new Date().format('yyyy-MM-dd HH:mm:ss')];
+	for (let arg of arguments)
+		arr.push(arg);
+	console.log.apply(console, arr);
+}
+
+// Already compressed and small content is sent without a compression
+function compressible(headers) {
+	const type = headers['content-type'];
+	const length = headers['content-length'];
+	return !!type && !headers['content-encoding'] && REG_COMPRESSIBLE.test(type) && !REG_EVENTSTREAM.test(type) && (!length || +length >= MINCOMPRESS);
+}
+
+// Compressed and uncompressed messages can overtake each other,
+// so all messages of one request (in one direction) must have the same "compress" value
+function send(socket, type, id, data, compress) {
+	const buffer = Buffer.allocUnsafe(5 + (data ? data.length : 0));
+	buffer[0] = type;
+	buffer.writeUInt32BE(id, 1);
+	data && data.copy(buffer, 5);
+	socket.send(buffer, !compress);
+}
+
+function isbusy(socket) {
+	return !socket.isclosed && socket.socket && (socket.socket.writableLength > MAXBUFFER || (socket.deflatepending && socket.deflatepending.length > MAXPENDING));
+}
+
+// Controls reading of the source: "remote" - the opposite side is slow, "local" - the tunnel is slow
+function Flow(stream, socket) {
+	const t = this;
+	t.stream = stream;
+	t.socket = socket;
+	t.remote = false;
+	t.local = false;
+	t.timer = null;
+	t.check = function() {
+		t.timer = null;
+		t.next();
+	};
+}
+
+Flow.prototype.refresh = function() {
+	if (this.remote || this.local)
+		this.stream.pause();
+	else
+		this.stream.resume();
+};
+
+Flow.prototype.next = function() {
+	const t = this;
+	const is = !t.stream.destroyed && isbusy(t.socket);
+	if (is && !t.timer)
+		t.timer = setTimeout(t.check, 5);
+	if (t.local !== is) {
+		t.local = is;
+		t.refresh();
+	}
+};
+
+Flow.prototype.pause = function(is) {
+	this.remote = is;
+	this.refresh();
+};
+
+// Writes data to the target, a slow target pauses the source on the opposite side
+function write(target, data, socket, id, item) {
+	if (!target.write(data) && !item.paused) {
+		item.paused = true;
+		send(socket, TYPE_PAUSE, id);
+		target.once('drain', function() {
+			item.paused = false;
+			send(socket, TYPE_RESUME, id);
+		});
+	}
+}
+
+function tokenhash(value) {
+	return F.Crypto.createHash('sha256').update(value + '').digest();
+}
+
 // Client implementation
 (function() {
 
-	const BUFFER_INIT = Buffer.alloc(1);
-	BUFFER_INIT.writeUInt8(0);
-
-	const BUFFER_DATA = Buffer.alloc(1);
-	BUFFER_DATA.writeUInt8(1);
-
-	const BUFFER_END = Buffer.alloc(1);
-	BUFFER_END.writeUInt8(2);
-
-	const BUFFER_ERROR = Buffer.alloc(1);
-	BUFFER_ERROR.writeUInt8(3);
-
-	const BUFFER_ABORT = Buffer.alloc(1);
-	BUFFER_ABORT.writeUInt8(4);
-
-	const REG_ANSI = /\x1B\[[0-?]*[ -/]*[@-~]/g;
-	const Pending = {};
-	const EnabledColors = process.stdout.isTTY && process.stdout.hasColors();
-
 	function help() {
 		console.log('Proxy client arguments:');
-		console.log('client [WSS proxy server] [port or ip:port]');
+		console.log('client [WSS proxy server] [port or ip:port] [token]');
 	}
 
-	function log() {
+	function request(client, pending, id, meta, source, logger) {
 
-		let arr = [new Date().format('yyyy-MM-dd HH:mm:ss')];
+		const opt = {};
+		opt.hostname = source[0];
+		opt.port = source[1];
+		opt.headers = meta.headers;
+		opt.headers['x-proxy'] = 'Total.js';
+		opt.headers.host = source[0] + ':' + source[1];
+		opt.method = meta.method;
+		opt.path = meta.url;
 
-		for (let index in arguments)
-			arr.push(arguments[index]);
+		logger && logger('[' + opt.method + ']', meta.ip, opt.path);
 
-		console.log.apply(console, arr);
+		const item = { paused: false, compress: false };
+
+		const done = function(type, data) {
+			if (pending[id] === item) {
+				delete pending[id];
+				send(client, type, id, data, item.compress);
+			}
+		};
+
+		const onerror = err => done(TYPE_ERROR, Buffer.from(err.toString(), 'utf8'));
+
+		pending[id] = item;
+
+		try {
+			item.req = Total.Http.request(opt);
+		} catch (e) {
+			onerror(e);
+			return;
+		}
+
+		item.req.on('error', onerror);
+		item.req.on('response', function(res) {
+
+			if (pending[id] !== item) {
+				res.destroy();
+				return;
+			}
+
+			item.compress = meta.method !== 'HEAD' && compressible(res.headers);
+			item.flow = new Flow(res, client);
+			send(client, TYPE_INIT, id, Buffer.from(JSON.stringify({ status: res.statusCode, headers: res.headers }), 'utf8'), item.compress);
+
+			res.on('data', function(chunk) {
+				if (pending[id] === item) {
+					send(client, TYPE_DATA, id, chunk, item.compress);
+					item.flow.next();
+				}
+			});
+
+			res.on('error', onerror);
+			res.on('close', () => done(TYPE_ABORT));
+			res.on('end', function() {
+				done(TYPE_END);
+				// The response can be sent before the end of the request
+				!item.req.writableEnded && item.req.destroy();
+			});
+		});
 	}
 
-	function connect(Source, Target, logger) {
+	function connect(source, target, logger, token) {
 
-		let client = F.websocketclient();
+		const client = F.websocketclient();
+		let pending = {};
+
+		const clear = function() {
+			const items = pending;
+			pending = {};
+			for (let key in items)
+				items[key].req && items[key].req.destroy();
+		};
 
 		client.options.type = 'binary';
-		client.connect(Target.replace(/^http/i, 'ws'));
+
+		if (token)
+			client.headers['x-proxy-token'] = token;
+
+		client.connect(target.replace(/^http/i, 'ws'));
 
 		client.on('open', function() {
-			logger && logger('[OK]', 'Proxy client successfully connected to ' + Target);
+			clear();
+			logger && logger('[OK]', 'Proxy client successfully connected to ' + target);
 		});
 
-		client.on('close', function() {
-			logger && logger('[NO]', 'Proxy client is disconnected.');
+		client.on('close', function(code, message) {
+			clear();
+			logger && logger('[NO]', 'Proxy client is disconnected' + (message ? (': ' + message) : '.'));
 		});
 
 		client.on('message', function(msg) {
 
-			let type = msg.readInt8(0);
-			let id = msg.readInt32BE(1);
-			let data = msg.slice(5);
-			let req = Pending[id];
+			const type = msg[0];
+			const id = msg.readUInt32BE(1);
+			const data = msg.subarray(5);
+
+			if (type === TYPE_INIT) {
+				request(client, pending, id, JSON.parse(data.toString('utf8')), source, logger);
+				return;
+			}
+
+			const item = pending[id];
+			if (!item)
+				return;
 
 			switch (type) {
-				case 0: // init
-
-					let tmp = JSON.parse(data.toString('utf8'));
-					let opt = {};
-					opt.hostname = Source[0];
-					opt.port = Source[1];
-					opt.headers = tmp.headers;
-					opt.headers['x-proxy'] = 'Total.js';
-					opt.headers.host = Source[0] + ':' + Source[1];
-					opt.method = tmp.method;
-					opt.path = tmp.url;
-
-					logger && logger('[' + opt.method + ']',tmp.ip, opt.path);
-
-					req = Total.Http.request(opt);
-					req.ID = Buffer.alloc(4);
-					req.ID.writeUInt32BE(id);
-
-					Pending[id] = req;
-
-					req.on('error', function(err) {
-						delete Pending[id];
-						client.send(Buffer.concat([BUFFER_ERROR, req.ID, Buffer.from(err.toString(), 'utf8')]));
-					});
-
-					req.on('abort', function() {
-						delete Pending[id];
-						client.send(Buffer.concat([BUFFER_ABORT, req.ID]));
-					});
-
-					req.on('response', function(res) {
-
-						let obj = {};
-						obj.status = res.statusCode;
-						obj.headers = res.headers;
-
-						delete Pending[id];
-						res.req = req;
-						client.send(Buffer.concat([BUFFER_INIT, req.ID, Buffer.from(JSON.stringify(obj))]));
-						res.on('data', chunk => client.send(Buffer.concat([BUFFER_DATA, req.ID, chunk])));
-
-						res.on('error', function(err) {
-							delete Pending[id];
-							client.send(Buffer.concat([BUFFER_ERROR, req.ID, Buffer.from(err.toString(), 'utf8')]));
-						});
-
-						res.on('abort', function() {
-							delete Pending[id];
-							client.send(Buffer.concat([BUFFER_ABORT, req.ID]));
-						});
-
-						res.on('end', () => client.send(Buffer.concat([BUFFER_END, req.ID])));
-					});
+				case TYPE_DATA:
+					write(item.req, data, client, id, item);
 					break;
-
-				case 1: // data
-					req && req.write(data);
+				case TYPE_END:
+					item.req.end();
 					break;
-
-				case 2: // end
-					req && req.end();
+				case TYPE_ABORT:
+					delete pending[id];
+					item.req.destroy();
+					break;
+				case TYPE_PAUSE:
+				case TYPE_RESUME:
+					item.flow && item.flow.pause(type === TYPE_PAUSE);
 					break;
 			}
 
@@ -131,24 +238,21 @@
 		return client;
 	}
 
-	exports.client = function (proxyserver, port, logger = log) {
+	exports.client = function(proxyserver, port, logger = log, token) {
 
-		let Target = proxyserver;
-		let Source = port;
-
-		if (!Target || !Source) {
+		if (!proxyserver || !port) {
 			help();
 			return;
 		}
 
-		Source = Source.split(':');
+		const source = (port + '').split(':');
 
-		if (!Source[1]) {
-			Source[1] = +Source[0];
-			Source[0] = '127.0.0.1';
+		if (!source[1]) {
+			source[1] = +source[0];
+			source[0] = '127.0.0.1';
 		}
 
-		return connect(Source, Target, logger);
+		return connect(source, proxyserver, logger, token);
 	};
 
 })();
@@ -156,25 +260,42 @@
 // Server implementation
 (function() {
 
-	const BUFFER_INIT = Buffer.alloc(1);
-	BUFFER_INIT.writeUInt8(0);
-
-	const BUFFER_DATA = Buffer.alloc(1);
-	BUFFER_DATA.writeUInt8(1);
-
-	const BUFFER_END = Buffer.alloc(1);
-	BUFFER_END.writeUInt8(2);
+	const CHECKTIMEOUT = 2500;
 
 	var Messages = 0;
 	var Client = null;
 	var Pending = {};
 	var Logger = null;
+	var Token = null;
 
-	function log() {
-		let arr = [new Date().format('yyyy-MM-dd HH:mm:ss')];
-		for (let index in arguments)
-			arr.push(arguments[index]);
-		console.log.apply(console, arr);
+	// The request failed, the part of the response can be already sent
+	function fail(item) {
+		const ctrl = item.ctrl;
+		if (ctrl.res.headersSent)
+			ctrl.res.destroy();
+		else
+			ctrl.fallback(502);
+	}
+
+	function clear() {
+		const items = Pending;
+		Pending = {};
+		for (let key in items)
+			fail(items[key]);
+	}
+
+	// The connection can be dead without closing (e.g. a lost network), then the next client replaces it
+	function checkclient() {
+		const client = Client;
+		if (!client.$checking) {
+			client.$checking = true;
+			client.ping();
+			setTimeout(function() {
+				client.$checking = false;
+				if (client === Client && client.latency == null)
+					client.socket.destroy();
+			}, CHECKTIMEOUT);
+		}
 	}
 
 	// Handles communication between the server and proxy client
@@ -183,10 +304,19 @@
 		$.autodestroy();
 
 		$.on('open', function(client) {
+
+			if (Token && !F.Crypto.timingSafeEqual(Token, tokenhash(client.headers['x-proxy-token'] || ''))) {
+				let err = 'Invalid token';
+				Logger && Logger('[NO]', err);
+				client.close(4001, err);
+				return;
+			}
+
 			if (Client) {
 				let err = 'Proxy client is already in use';
-				Logger && Logger('[OK]', err);
-				Client.close(4001, err);
+				Logger && Logger('[NO]', err);
+				client.close(4001, err);
+				checkclient();
 			} else {
 				Logger && Logger('[OK]', 'Proxy client is connected');
 				Client = client;
@@ -194,40 +324,55 @@
 		});
 
 		$.on('close', function(client) {
-			if (Client == client) {
+			if (Client === client) {
 				Client = null;
+				clear();
 				Logger && Logger('[NO]', 'Proxy client is disconnected.');
 			}
 		});
 
 		$.on('message', function(client, msg) {
 
-			let id = msg.readInt32BE(1);
-			let type = msg.readInt8(0);
-			let data = msg.slice(5);
-			let ctrl = Pending[id];
+			if (client !== Client)
+				return;
+
+			const type = msg[0];
+			const id = msg.readUInt32BE(1);
+			const data = msg.subarray(5);
+			const item = Pending[id];
+
+			// The request could be canceled
+			if (!item)
+				return;
+
+			const ctrl = item.ctrl;
 
 			switch (type) {
-				case 0: // init
-					let tmp = JSON.parse(data.toString('utf8'));
+				case TYPE_INIT:
+					const tmp = JSON.parse(data.toString('utf8'));
 					delete tmp.headers.connection;
 					delete tmp.headers['content-length'];
 					ctrl.res.writeHead(tmp.status, tmp.headers);
 					break;
-				case 1: // data
-					ctrl.res.write(data);
+				case TYPE_DATA:
+					write(ctrl.res, data, client, id, item);
 					break;
-				case 2: // end
+				case TYPE_END:
 					delete Pending[id];
 					ctrl.res.end();
 					break;
-				case 3: // error
+				case TYPE_ERROR:
 					delete Pending[id];
-					ctrl.res.end();
+					Logger && Logger('[NO]', ctrl.req.method, ctrl.req.url, data.toString('utf8'));
+					fail(item);
 					break;
-				case 4: // abort
+				case TYPE_ABORT:
 					delete Pending[id];
-					ctrl.res.end();
+					fail(item);
+					break;
+				case TYPE_PAUSE:
+				case TYPE_RESUME:
+					item.flow.pause(type === TYPE_PAUSE);
 					break;
 			}
 
@@ -242,36 +387,45 @@
 			return;
 		}
 
-		var obj = {};
-		obj.headers = ctrl.req.headers;
-		obj.url = ctrl.req.url;
-		obj.method = ctrl.req.method;
-		obj.ip = ctrl.ip;
+		const client = Client;
+		const req = ctrl.req;
+		const id = Messages;
+		const compress = compressible(req.headers);
+		const item = { ctrl: ctrl, paused: false, flow: new Flow(req, client) };
 
-		let buffer = Buffer.from(JSON.stringify(obj), 'utf8');
-		let id = Buffer.alloc(4);
-		let index = Messages++;
+		Messages = (Messages + 1) >>> 0;
 
 		// For answer
-		Pending[index] = ctrl;
-
-		// Write request id
-		id.writeUInt32BE(index);
+		Pending[id] = item;
 
 		// Sent initial data
-		Client.send(Buffer.concat([BUFFER_INIT, id, buffer]));
+		send(client, TYPE_INIT, id, Buffer.from(JSON.stringify({ headers: req.headers, url: req.url, method: req.method, ip: ctrl.ip }), 'utf8'), compress);
 
 		// Send data
-		ctrl.req.on('data', chunk => Client.send(Buffer.concat([BUFFER_DATA, id, chunk])));
+		req.on('data', function(chunk) {
+			if (Pending[id] === item) {
+				send(client, TYPE_DATA, id, chunk, compress);
+				item.flow.next();
+			}
+		});
 
 		// Send empty buffer
-		ctrl.req.on('end', () => Client.send(Buffer.concat([BUFFER_END, id])));
+		req.on('end', () => Pending[id] === item && send(client, TYPE_END, id, null, compress));
+
+		// The browser closed the connection before the end of the response
+		ctrl.res.on('close', function() {
+			if (Pending[id] === item) {
+				delete Pending[id];
+				send(client, TYPE_ABORT, id, null, compress);
+			}
+		});
 	}
 
-	exports.server = function(endpoint = '/', socketendpoint = '/', logger = log) {
+	exports.server = function(endpoint = '/', socketendpoint = '/', logger = log, token) {
 		PROXY(endpoint, proxy).check(ctrl => ctrl.method !== 'SOCKET');
 		ROUTE('SOCKET {0} @binary <100MB'.format(socketendpoint), socket);
 		Logger = logger;
+		Token = token ? tokenhash(token) : null;
 	};
 
 })();

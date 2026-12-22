@@ -55,7 +55,7 @@ FUNC.help = function() {
 	console.log('edit <url_to_code?id=project>         : it opens remote editing of the current directory with the Total.js Code Editor');
 	console.log('mcp <url_to_proxy?id=project>         : it opens MCP editing of the current directory with the Total.js MCP proxy');
 	console.log('pipeline <url_to_proxy?id=name> <dir> : it opens the pipeline (MCP editing of a server) for the directory, the directory is optional (default: the current directory)');
-	console.log('proxy <server_endpoint> <local_port>  : it connects a local port to a remote Total.js proxy server');
+	console.log('proxy <server_endpoint> <port> <token> : it connects a local port to a remote Total.js proxy server (the token is optional)');
 	console.log('test <name1> <name2> <...>            : it runs the tests from the current directory or from its "tests" directory (all scripts if no name is given)');
 	console.log('start <port>                          : it starts the app from the current directory in the background: "node index.js <port> > logs/debug.log" (the port is optional)');
 	console.log('stop                                  : it stops the app from the current directory by removing its "index.pid" file');
@@ -266,8 +266,8 @@ FUNC.server = function(port) {
 	F.http({ load: 'none', port: port || 8000 });
 };
 
-FUNC.proxy = function(endpoint, port) {
-	PROXYCLIENT(endpoint, port);
+FUNC.proxy = function(endpoint, port, token) {
+	PROXYCLIENT(endpoint, port, undefined, token);
 };
 
 // Reads PID from the "index.pid" file, it returns 0 when the process doesn't run

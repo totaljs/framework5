@@ -545,6 +545,7 @@ Controller.prototype.parseinflate = function() {
 	}
 };
 
+// "raw" for binary connections sends the message without a compression
 Controller.prototype.send = function(message, raw, replacer) {
 
 	var ctrl = this;
@@ -575,7 +576,7 @@ Controller.prototype.send = function(message, raw, replacer) {
 
 	} else if (message) {
 		buffer = message;
-		if (ctrl.deflate) {
+		if (ctrl.deflate && !raw) {
 			ctrl.deflatepending.push(message);
 			ctrl.senddeflate();
 		} else
@@ -1423,6 +1424,9 @@ WebSocketClient.prototype.connectforce = function(self, url, protocol, origin) {
 
 		self.closed = false;
 
+		// Incomplete data from the previous connection
+		self.current = {};
+
 		if (self.options.timeout > 0)
 			self.socket.setKeepAlive(true, self.options.timeout);
 
@@ -1860,6 +1864,7 @@ WebSocketClient.prototype.free = function() {
 	return self;
 };
 
+// "raw" for binary connections sends the message without a compression
 WebSocketClient.prototype.send = function(message, raw, replacer) {
 
 	var self = this;
@@ -1896,7 +1901,7 @@ WebSocketClient.prototype.send = function(message, raw, replacer) {
 		if (!(message instanceof Buffer))
 			message = Buffer.from(message, 'utf8');
 
-		if (self.deflate) {
+		if (self.deflate && !raw) {
 			self.deflatepending.push(message);
 			self.senddeflate();
 		} else
