@@ -1125,7 +1125,7 @@ function restbuilder_callback(err, response) {
 		err = output.status;
 
 	if (!err && self.$jsonschema && val) {
-		let jsresponse = $jsonschema.transform(val);
+		let jsresponse = self.$jsonschema.transform(val);
 		if (jsresponse.error)
 			err = jsresponse.error;
 		else

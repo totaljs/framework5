@@ -6549,8 +6549,13 @@ SP.toJSONSchema = SP.parseSchema = function(name, url) {
 			type = nestedtypes[+type.substring(1)];
 
 			if (type[0] === '{') {
-				isenum = true;
 				type = type.substring(1, type.length - 1);
+				// Array of enum: [{a|b}]
+				if ((/;|\|/).test(type) && !(/[:,\s]/).test(type)) {
+					tmp = type.split(/;|\|/).trim();
+					type = 'enum';
+				} else
+					isenum = true;
 			} else if ((/:|,|\n/).test(type)) {
 				isenum = true;
 			} else {
@@ -6670,7 +6675,7 @@ SP.toJSONSchema = SP.parseSchema = function(name, url) {
 
 				break;
 			case 'enum':
-				tmp = { enum: tmp, type: 'string' };
+				tmp = isarr ? { type: 'array', items: { enum: tmp, type: 'string' }} : { enum: tmp, type: 'string' };
 				break;
 			default:
 				tmp = {};

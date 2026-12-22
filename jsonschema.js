@@ -52,7 +52,8 @@ function check_string(meta, error, value, errplus, path) {
 	}
 
 	if (value) {
-		value = value.replace(REG_WSPACE, ' ');
+		if (value.indexOf('\u00A0') !== -1)
+			value = value.replace(REG_WSPACE, ' ');
 		switch (meta.subtype) { 
 			case 'text':
 				break;
@@ -229,21 +230,21 @@ function check_number(meta, error, value, errplus, path) {
 		}
 	}
 
-	if (meta.maximum) {
+	if (meta.maximum != null) {
 		if (value > meta.maximum) {
 			error.push2(errplus + meta.$$ID, path);
 			return;
 		}
 	}
 
-	if (meta.exclusiveMaximum) {
+	if (meta.exclusiveMaximum != null) {
 		if (value >= meta.exclusiveMaximum) {
 			error.push2(errplus + meta.$$ID, path);
 			return;
 		}
 	}
 
-	if (meta.minimum) {
+	if (meta.minimum != null) {
 		if (value < meta.minimum) {
 			error.push2(errplus + meta.$$ID, path);
 			return;
@@ -265,7 +266,7 @@ function check_number(meta, error, value, errplus, path) {
 			break;
 	}
 
-	if (meta.exclusiveMinimum) {
+	if (meta.exclusiveMinimum != null) {
 		if (value <= meta.exclusiveMinimum) {
 			error.push2(errplus + meta.$$ID, path);
 			return;
@@ -336,6 +337,36 @@ function readdef(ref, definitions) {
 		return F.jsonschemas[ref];
 }
 
+// Checks a value of the array where each position has own type
+function check_position(meta, id, error, value, definitions, path, partial) {
+
+	meta.$$ID = id;
+
+	if (meta.$ref) {
+		var ref = typeof(meta.$ref) === 'object' ? meta.$ref : readdef(meta.$ref, definitions);
+		return ref ? transform(ref, error, value, false, path, partial) : null;
+	}
+
+	switch (meta.type) {
+		case 'number':
+		case 'integer':
+		case 'float':
+		case 'decimal':
+			return check_number(meta, error, value, null, path);
+		case 'boolean':
+		case 'bool':
+			return check_boolean(meta, error, value, null, path);
+		case 'date':
+			return check_date(meta, error, value, null, path);
+		case 'object':
+			return check_object(meta, error, value, null, false, definitions, path, partial);
+		case 'array':
+			return check_array(meta, error, value, false, definitions, path, partial);
+		default:
+			return check_string(meta, error, value, null, path);
+	}
+}
+
 function check_array(meta, error, value, stop, definitions, path, partial) {
 
 	if (!(value instanceof Array)) {
@@ -359,83 +390,36 @@ function check_array(meta, error, value, stop, definitions, path, partial) {
 
 	if (meta.items instanceof Array) {
 
+		// Each position has own type
+		response = [];
+
 		for (var i = 0; i < value.length; i++) {
-			var val = value[i];
-			var type = meta.items[i];
-			if (type) {
-				switch (type) {
-					case '$ref':
-						break;
-					case 'number':
-					case 'integer':
-					case 'float':
-					case 'decimal':
-						tmp = check_number(type, error, val);
-						if (tmp != null) {
-							response.push(tmp);
-							break;
-						} else {
-							error.push2(meta.$$ID, currentpath);
-							return;
-						}
-					case 'boolean':
-					case 'bool':
-						tmp = check_boolean(type, error, val);
-						if (tmp != null) {
-							response.push(tmp);
-							break;
-						} else {
-							error.push2(meta.$$ID, currentpath);
-							return;
-						}
-					case 'date':
-						tmp = check_date(type, error, val);
-						if (tmp != null) {
-							response.push(tmp);
-							break;
-						} else {
-							error.push2(meta.$$ID, currentpath);
-							return;
-						}
-					case 'object':
-						tmp = check_object(type, error, val, null, stop, definitions, null, partial);
-						if (tmp != null) {
-							response.push(tmp);
-							break;
-						} else {
-							error.push2(meta.$$ID, currentpath);
-							return;
-						}
-					case 'array':
-						tmp = check_array(type, error, value, null, definitions, null, partial);
-						if (tmp != null && (!meta.uniqueItems || response.indexOf(tmp) === -1)) {
-							response.push(tmp);
-							break;
-						} else {
-							error.push2(meta.$$ID, currentpath);
-							return;
-						}
-					case 'string':
-					default:
-						tmp = check_string(type, error, val, null, currentpath);
-						if (tmp != null) {
-							if (!tmp && type.subtype === 'uid')
-								tmp = null;
-							response.push(tmp);
-							break;
-						} else {
-							error.push2(meta.$$ID, currentpath);
-							return;
-						}
+
+			var item = meta.items[i];
+			if (item) {
+				var count = error.items.length;
+				tmp = check_position(item, meta.$$ID, error, value[i], definitions, currentpath + '[' + i + ']', partial);
+				if (tmp == null) {
+					if (error.items.length === count)
+						error.push2(meta.$$ID, currentpath + '[' + i + ']', i);
+					return;
 				}
-			} else if (!type && !meta.additionalItems) {
+				response.push(tmp);
+			} else if (meta.additionalItems)
+				response.push(value[i]);
+			else {
 				error.push2(meta.$$ID, currentpath, i);
 				return;
 			}
 		}
+
 	} else if (meta.items) {
 
 		response = [];
+
+		// Errors of items have the name of the array
+		if (meta.items.$$ID !== meta.$$ID)
+			meta.items.$$ID = meta.$$ID;
 
 		for (var i = 0; i < value.length; i++) {
 			var val = value[i];
@@ -443,12 +427,11 @@ function check_array(meta, error, value, stop, definitions, path, partial) {
 			if (meta.items.$ref) {
 				var ref = typeof(meta.items.$ref) === 'object' ? meta.items.$ref :readdef(meta.items.$ref, definitions);
 				if (ref) {
-					var newerror = new F.ErrorBuilder();
-					tmp = transform(ref, newerror, val, false, currentpath + '[' + i + ']', partial);
-					if (newerror.items.length) {
-						for (var err of newerror.items) {
-							error.push2(err.name, err.path, i);
-						}
+					var errcount = error.items.length;
+					tmp = transform(ref, error, val, false, currentpath + '[' + i + ']', partial);
+					if (error.items.length !== errcount) {
+						for (var j = errcount; j < error.items.length; j++)
+							error.items[j].index = i;
 					} else if (tmp != null && (!meta.uniqueItems || response.indexOf(tmp) === -1))
 						response.push(tmp);
 					continue;
@@ -460,18 +443,18 @@ function check_array(meta, error, value, stop, definitions, path, partial) {
 			switch (meta.items.type) {
 				case 'number':
 				case 'integer':
-					tmp = check_number(meta.items, error, val, null, currentpath);
+					tmp = check_number(meta.items, error, val, null, currentpath + '[' + i + ']');
 					if (tmp != null && (!meta.uniqueItems || response.indexOf(tmp) === -1))
 						response.push(tmp);
 					break;
 				case 'boolean':
 				case 'bool':
-					tmp = check_boolean(meta.items, error, val, null, currentpath);
+					tmp = check_boolean(meta.items, error, val, null, currentpath + '[' + i + ']');
 					if (tmp != null && (!meta.uniqueItems || response.indexOf(tmp) === -1))
 						response.push(tmp);
 					break;
 				case 'date':
-					tmp = check_date(meta.items, error, val, null, currentpath);
+					tmp = check_date(meta.items, error, val, null, currentpath + '[' + i + ']');
 					if (tmp != null && (!meta.uniqueItems || response.indexOf(tmp) === -1))
 						response.push(tmp);
 					break;
@@ -485,13 +468,13 @@ function check_array(meta, error, value, stop, definitions, path, partial) {
 						response.push(tmp);
 					break;
 				case 'array':
-					tmp = check_array(meta.items, error, value, stop, definitions, currentpath, partial);
+					tmp = check_array(meta.items, error, val, stop, definitions, currentpath + '[' + i + ']', partial);
 					if (tmp != null && (!meta.uniqueItems || response.indexOf(tmp) === -1))
 						response.push(tmp);
 					break;
 				case 'string':
 				default:
-					tmp = check_string(meta.items, error, val, null, currentpath);
+					tmp = check_string(meta.items, error, val, null, currentpath + '[' + i + ']');
 					if (tmp != null && (!meta.uniqueItems || response.indexOf(tmp) === -1)) {
 						if (!tmp && meta.items.subtype === 'uid')
 							tmp = null;
@@ -513,7 +496,7 @@ function check_array(meta, error, value, stop, definitions, path, partial) {
 		return;
 	}
 
-	if (meta.maxItems && response.length < meta.maxItems) {
+	if (meta.maxItems && response.length > meta.maxItems) {
 		error.push2(meta.$$ID, currentpath);
 		return;
 	}
@@ -545,9 +528,11 @@ function check_object(meta, error, value, response, stop, definitions, path, par
 
 		var prop = meta.properties[key];
 
-		if (!prop.ID) {
+		// A property can be shared between schemas ("@name"), so the values can't be computed only once
+		var required = meta.required ? meta.required.indexOf(key) !== -1 : false;
+		if (prop.$$REQUIRED !== required || prop.$$ID !== key) {
 			prop.$$ID = key;
-			prop.$$REQUIRED = meta.required ? meta.required.indexOf(key) !== -1 : false;
+			prop.$$REQUIRED = required;
 		}
 
 		if (stop && error.items.length)
@@ -600,22 +585,25 @@ function check_object(meta, error, value, response, stop, definitions, path, par
 						count++;
 					}
 				} else {
+
+					// A required object must be defined, an object with a schema must be really an object
+					if (prop.$$REQUIRED && (prop.$ref ? (!val || typeof(val) !== 'object') : val == null)) {
+						error.push2(prop.$$ID, currentpath);
+						continue;
+					}
+
 					// check ref
 					if (prop.$ref) {
 						var ref = typeof(prop.$ref) === 'object' ? prop.$ref : readdef(prop.$ref, definitions);
 						if (ref) {
-							var newerror = new F.ErrorBuilder();
-							tmp = transform(ref, newerror, val, false, currentpath, partial);
-							if (newerror.items.length) {
-								for (var err of newerror.items)
-									error.push2(err.name, err.path);
-							} else {
+							var errcount = error.items.length;
+							tmp = transform(ref, error, val, false, currentpath, partial);
+							if (error.items.length === errcount) {
 								count++;
 								response[key] = tmp;
 							}
-							continue;
-						} else
-							continue;
+						}
+						continue;
 					}
 
 					response[key] = val;
