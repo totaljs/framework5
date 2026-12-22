@@ -53,7 +53,7 @@ ON('ready', function() {
 			Test.print('A domain which only contains the wildcard is refused', await check(['https://a.partner.com.evil.com', 'https://evil.com/?x=.partner.com', 'https://evil.com/.partner.com', 'https://partner.com', 'https://a.partner.com.evil.com:8443', 'https://a.local.test:3001', 'https://a.local.test'], false));
 
 			var response = await request('https://app.trusted.com', '', '/html/');
-			Test.print('The response varies according to the origin', response.vary === 'Origin' ? null : ('vary: ' + response.vary));
+			Test.print('The response varies according to the origin', (response.vary || '').split(', ').includes('Origin') ? null : ('vary: ' + response.vary));
 
 			// Everything is allowed
 			CORS('*');

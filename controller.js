@@ -19,7 +19,14 @@ const CHECK_CACHEDEBUG = { html: 1, js: 1, css: 1 };
 const GZIP_FILE = { memLevel: 9 };
 const GZIP_STREAM = { memLevel: 1 };
 
+// Compressed static files in the memory (the release mode only)
+const GZIP_CACHE = new Map();
+const GZIP_CACHE_FILE = 1024 * 1024; // max. size of the file
+const GZIP_CACHE_LIMIT = 1024 * 1024 * 20; // max. size of all compressed files
+const GZIP_PENDING = {};
+
 const NOCACHE = 'private, no-cache, no-store, max-age=0';
+const VARY = 'Accept-Encoding, Last-Modified, User-Agent';
 
 // Templates of the framework (views), they are a part of the code, so the framework doesn't need additional files
 
@@ -142,6 +149,18 @@ const TEMPLATE_PAUSE = `<!DOCTYPE html>
 
 </body>
 </html>`;
+
+var gzipcachesize = 0;
+
+// Extends the "vary" header, the previous value is kept (e.g. "Origin" from CORS)
+function setvary(headers, value) {
+	let name = headers.Vary ? 'Vary' : 'vary';
+	let current = headers[name];
+	if (!current)
+		headers[name] = value;
+	else if (current !== '*' && !current.includes(value))
+		headers[name] = current + ', ' + value;
+}
 
 function Controller(req, res) {
 
@@ -433,7 +452,7 @@ Controller.prototype.json = function(value, beautify, replacer) {
 	var response = ctrl.response;
 	response.headers['content-type'] = 'application/json';
 	response.headers['cache-control'] = NOCACHE;
-	response.headers.vary = 'Accept-Encoding, Last-Modified, User-Agent';
+	setvary(response.headers, VARY);
 	response.headers.expires = '-1';
 	response.value = JSON.stringify(value, replacer, beautify ? '\t' : null);
 	ctrl.flush();
@@ -449,7 +468,7 @@ Controller.prototype.jsonstring = function(value) {
 	var response = ctrl.response;
 	response.headers['content-type'] = 'application/json';
 	response.headers['cache-control'] = NOCACHE;
-	response.headers.vary = 'Accept-Encoding, Last-Modified, User-Agent';
+	setvary(response.headers, VARY);
 	response.headers.expires = '-1';
 	response.value = value;
 	response.type = 'json';
@@ -473,7 +492,7 @@ function $errorhandling(ctrl, err) {
 	var response = ctrl.response;
 	response.headers['content-type'] = 'application/json';
 	response.headers['cache-control'] = NOCACHE;
-	response.headers.vary = 'Accept-Encoding, Last-Modified, User-Agent';
+	setvary(response.headers, VARY);
 	response.value = JSON.stringify(err.output(ctrl.language));
 	response.status = err.status === 408 ? 503 : err.status;
 	ctrl.flush();
@@ -505,7 +524,7 @@ Controller.prototype.invalid = function(value) {
 		err.push(value);
 	}
 
-	setTimeout($errorhandling, 1, ctrl, err);
+	setImmediate($errorhandling, ctrl, err);
 };
 
 Controller.prototype.invalidsafe = function(value, err) {
@@ -525,7 +544,7 @@ Controller.prototype.invalidsafe = function(value, err) {
 	}
 
 	err && ctrl.throw(err);
-	setTimeout($errorhandling, 1, ctrl, builder);
+	setImmediate($errorhandling, ctrl, builder);
 };
 
 Controller.prototype.flush = function() {
@@ -542,6 +561,10 @@ Controller.prototype.flush = function() {
 
 	if (F.config.$xpoweredby)
 		response.headers['x-powered-by'] = F.config.$xpoweredby;
+
+	// The content can be compressed, so shared caches (proxy, CDN) must distinguish it
+	if (F.config.$httpcompress && buffer && CHECK_COMPRESSION[type])
+		setvary(response.headers, 'Accept-Encoding');
 
 	// GZIP compression
 	if (F.config.$httpcompress && buffer && accept && buffer.length > 256 && accept.indexOf('gzip') !== -1) {
@@ -620,8 +643,25 @@ Controller.prototype.fallback = function(code, err) {
 			if (!view) {
 				F.temporary.views.$error = view = new F.TViewEngine.View();
 				view.compiled = F.TViewEngine.compile('$error', TEMPLATE_ERROR, false);
+				view.pages = {};
 			}
-			view.model = { code: code, status: F.TUtils.httpstatus(code), error: err ? (DEBUG ? err.toString() : '') : '' };
+
+			// The page without an error message is always the same, so it's rendered and minified only once
+			if (!err || !DEBUG) {
+				let minify = ctrl.response.minify && F.config.$minifyhtml;
+				let cachekey = key + (minify ? '-min' : '');
+				let html = view.pages[cachekey];
+				if (!html) {
+					view.model = { code: code, status: F.TUtils.httpstatus(code), error: '' };
+					html = view.compiled(view);
+					view.pages[cachekey] = html = minify ? F.TMinificators.html(html) : html;
+				}
+				ctrl.response.minify = false;
+				ctrl.html(html);
+				return;
+			}
+
+			view.model = { code: code, status: F.TUtils.httpstatus(code), error: err.toString() };
 		}
 
 		ctrl.html(view.compiled(view));
@@ -737,6 +777,9 @@ Controller.prototype.stream = function(type, stream, download) {
 		delete response.headers.expires;
 
 	response.headers.etag = '858' + F.config.$httpetag;
+
+	if (F.config.$httpcompress && CHECK_COMPRESSION[type])
+		setvary(response.headers, 'Accept-Encoding');
 
 	if (CHECK_CHARSET[type])
 		type += '; charset=utf-8';
@@ -1792,6 +1835,81 @@ function freeonend(ctrl, reader) {
 	});
 }
 
+// Returns the compressed file from the memory, "callback(null)" means that the file must be streamed.
+// Files are identified by the path (a single URL can send various files) and by the time of the modification,
+// so a changed file is compressed again.
+function gzipfile(path, callback) {
+	F.Fs.stat(path, function(err, stats) {
+
+		if (err || !stats.isFile() || stats.size > GZIP_CACHE_FILE) {
+			callback(null);
+			return;
+		}
+
+		let version = stats.mtimeMs + '-' + stats.size + '-' + stats.ino;
+		let item = GZIP_CACHE.get(path);
+
+		if (item && item.version === version) {
+			callback(item.buffer);
+			return;
+		}
+
+		// The same file is compressed only once
+		let key = version + ' ' + path;
+		if (GZIP_PENDING[key]) {
+			GZIP_PENDING[key].push(callback);
+			return;
+		}
+
+		GZIP_PENDING[key] = [callback];
+
+		let done = function(buffer) {
+			let pending = GZIP_PENDING[key];
+			delete GZIP_PENDING[key];
+			for (let fn of pending)
+				fn(buffer);
+		};
+
+		F.stats.performance.open++;
+		F.Fs.readFile(path, function(err, buffer) {
+
+			if (err) {
+				done(null);
+				return;
+			}
+
+			F.Zlib.gzip(buffer, GZIP_FILE, function(err, buffer) {
+
+				if (err) {
+					done(null);
+					return;
+				}
+
+				gzipcacheremove(path);
+				GZIP_CACHE.set(path, { version: version, buffer: buffer });
+				gzipcachesize += buffer.length;
+
+				// The oldest files are removed
+				for (let name of GZIP_CACHE.keys()) {
+					if (gzipcachesize <= GZIP_CACHE_LIMIT)
+						break;
+					gzipcacheremove(name);
+				}
+
+				done(buffer);
+			});
+		});
+	});
+}
+
+function gzipcacheremove(path) {
+	let item = GZIP_CACHE.get(path);
+	if (item) {
+		gzipcachesize -= item.buffer.length;
+		GZIP_CACHE.delete(path);
+	}
+}
+
 function send_file(ctrl, path, ext) {
 
 	// Check the file existence
@@ -1802,12 +1920,17 @@ function send_file(ctrl, path, ext) {
 
 	let cache = F.temporary.tmp[ctrl.uri.cache];
 
+	var type = F.TUtils.getContentType(ext);
+
+	// The content can be compressed, so shared caches (proxy, CDN) must distinguish it
+	if (F.config.$httpcompress && CHECK_COMPRESSION[type])
+		setvary(ctrl.response.headers, 'Accept-Encoding');
+
 	// HTTP Cache
 	if (ctrl.response.cache && cache && ctrl.notmodified(cache.date))
 		return;
 
 	var accept = ctrl.headers['accept-encoding'];
-	var type = F.TUtils.getContentType(ext);
 	var compress = F.config.$httpcompress && accept && CHECK_COMPRESSION[type] && accept.indexOf('gzip') !== -1;
 	var range = ctrl.headers.range;
 	var httpcache = ctrl.response.cache && !CHECK_NOCACHE[ext] && F.config.$httpexpire;
@@ -1900,6 +2023,28 @@ function send_file(ctrl, path, ext) {
 
 			if (compress)
 				ctrl.response.headers['content-encoding'] = 'gzip';
+
+			if (compress && !DEBUG && ctrl.response.cache && ctrl.method !== 'HEAD' && cache.size <= GZIP_CACHE_FILE) {
+				gzipfile(path, function(buffer) {
+
+					// The request could be closed in the meantime
+					if (ctrl.destroyed)
+						return;
+
+					if (buffer) {
+						ctrl.response.headers['content-length'] = buffer.length;
+						ctrl.res.writeHead(ctrl.response.status, ctrl.response.headers);
+						ctrl.res.end(buffer);
+						ctrl.free();
+						F.stats.response.file++;
+					} else
+						sendstream();
+				});
+			} else
+				sendstream();
+		}
+
+		function sendstream() {
 
 			ctrl.res.writeHead(ctrl.response.status, ctrl.response.headers);
 
@@ -1996,10 +2141,10 @@ HttpFile.prototype.$move = function(filename, callback) {
 			F.stats.performance.open++;
 			self.copy(filename, function(err){
 
-				F.stats.performance.open++;
-				F.path.unlink(self.path, NOOP);
-
+				// The original file must be kept when it could not be copied
 				if (!err) {
+					F.stats.performance.open++;
+					F.path.unlink(self.path, NOOP);
 					self.path = filename;
 					self.removable = false;
 				}
@@ -2022,26 +2167,15 @@ HttpFile.prototype.copy = function(filename, callback) {
 	if (callback)
 		return self.$copy(filename, callback);
 	else
-		return new Promise((resolve, reject) => self._copy(filename, err => err ? reject(err) : resolve()));
+		return new Promise((resolve, reject) => self.$copy(filename, err => err ? reject(err) : resolve()));
 };
 
 HttpFile.prototype.$copy = function(filename, callback) {
 
 	var self = this;
 
-	if (!callback) {
-		F.stats.performance.open++;
-		F.Fs.createReadStream(self.path).pipe(F.Fs.createWriteStream(filename));
-		return;
-	}
-
 	F.stats.performance.open++;
-	var reader = F.Fs.createReadStream(self.path);
-	var writer = F.Fs.createWriteStream(filename);
-
-	reader.on('close', callback);
-	reader.pipe(writer);
-
+	F.Fs.copyFile(self.path, filename, callback || NOOP);
 	return self;
 };
 

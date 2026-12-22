@@ -102,6 +102,10 @@
 - fixed `QueryBuilder.gridfilter()`: a date without a year (e.g. `25.3`) is parsed as `day.month`
 - improved performance of routing: dynamic routes are indexed by the count of segments and by the first segment, faster wildcards
 - fixed routing: URL addresses such as `/constructor/` or `/__proto__/` threw an exception and the request stayed without a response
+- improved performance of static files: compressed files up to 1 MB are kept in the memory (max. 20 MB, the release mode only), a changed file is compressed again
+- improved performance of `$.invalid()` (it doesn't wait 1 ms) and of error pages (they are rendered only once)
+- fixed missing `Vary: Accept-Encoding` in compressible responses, `$.json()` doesn't rewrite `Vary: Origin` from CORS
+- fixed `HttpFile.copy()` without a callback and its error handling, `HttpFile.move()` keeps the original file when the copying fails
 
 ========================
 0.0.20
