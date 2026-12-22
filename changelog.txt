@@ -76,6 +76,21 @@
 - fixed `FlowStream` in a fork: the fork ends with its main process (a fork of a main process which ended within 5 seconds after the start stayed alive without a parent)
 - fixed paths in `Pipeline` tools: a path with `..` is refused (the file was written to a directory with the name `ERROR`), an absolute path of the project is converted to the project path and dots in names are kept (`file..min.js`)
 - fixed `Pipeline_write`: the content of the file isn't trimmed
+- fixed `FileStorage`: a file is saved to a temporary file and renamed when it is complete (reading during saving removed the file), a failed saving returns an error and keeps the previous file
+- fixed `FileStorage`: an ID with a path separator is refused (`Invalid file ID`), it could point to a file out of the storage
+- fixed `FileStorage`: too large meta data returns an error (the file was unreadable), a corrupted header in `readbuffer()` and `rename()` returns `Invalid file` (it ended the process)
+- fixed `FileStorage`: descriptors of files were closed twice, `clear()` of a missing directory left the storage paused
+- fixed `$.filefs()`: 404 isn't cached, it was cached for the URL without the query (one invalid ID blocked all files), regardless of `check` and for files saved later
+- fixed `FileStorage.count()` and `FileStorage.clean()` (both ended with an exception), `count()` without a callback returns `Promise`
+- fixed `FileStorage`: the log contains only one record of the replaced file and the new ID of the moved file, `rebuild()` joined some records
+- improved `FileStorage`: changes of the log are written through one queue, `total` and `size` are updated when a file is replaced, cloned or removed
+- improved performance of `FileStorage.readbuffer()`, `FileStorage.readbase64()` and `FileStorage.save()` with `Buffer`
+- fixed `FileStorage.backup()`: it waits for a slow target (almost the whole storage could be in memory) and returns an error when the target can't be written
+- __important__ fixed required objects in JSON schemas: `*customer:{*name:String}` and `*data:Object` return an error when the object is missing (it was accepted without an error)
+- fixed JSON schemas: an array of enum `[{a|b}]` returned an empty array, an invalid item of an array returned an error with the name `undefined`
+- fixed JSON schemas: `maxItems` had an opposite condition, zero in `minimum`, `maximum`, `exclusiveMinimum` and `exclusiveMaximum` was ignored, `items` with types by positions ended with an exception
+- fixed `RESTBuilder.convert()`
+- improved performance of JSON schemas
 
 ========================
 0.0.20
