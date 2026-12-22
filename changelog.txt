@@ -172,6 +172,14 @@
 - fixed `API()`: exceptions in `NEWAPI()` finish the call with an error, the callback is executed only once
 - fixed `API()`: `.done()` threw an exception, `.logerror()` didn't work, `.error(err, true)` with an empty array
 - fixed `TotalAPI`: a duplicated callback for text responses, `.output(filename)`, aborted responses and errors without a body
+- improved performance of attachments in `Mail`, a slow SMTP server doesn't increase the memory
+- improved `Mail`: callbacks are executed when the SMTP server confirms the message, the callback of `Mail.send()` is executed once with the count of sent messages (for more messages)
+- fixed `Mail`: a lost connection, a rejected message and a timeout with TLS execute the callback with an error
+- fixed `Mail`: messages were lost when the connection with `keepalive` was closed or expired, dates of messages and callbacks with `keepalive`
+- fixed `Mail`: a rejected message blocked next messages in the same connection
+- fixed `Mail`: divided answers of the SMTP server, modern ciphers in TLS, sending without a configuration
+- fixed `Mail`: a new line in addresses, headers and names of attachments could add recipients or headers
+- fixed attachments in `Mail`: missing names, encoding of names, missing files and sending of the same message again
 
 ========================
 0.0.20

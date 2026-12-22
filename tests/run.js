@@ -77,6 +77,7 @@ tests.push('common/flowstream-fixes.js');
 tests.push('common/flowstream-module.js');
 tests.push('common/tms-messages.js');
 tests.push('common/api-calls.js');
+tests.push('common/mail-connections.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');
