@@ -72,6 +72,53 @@ var isrunning = false;
 	instance.input = function(data) {}
 */
 
+// Registers a callback for the answer from the worker, it returns the identifier of the callback
+function newcallback(flow, callback, http) {
+
+	if (!callback)
+		return -1;
+
+	var obj = { id: flow.id || flow.$schema?.id, flow: flow, callback: callback, http: http };
+
+	// The worker is not running
+	if (flow.$terminated) {
+		setImmediate(failcallback, obj);
+		return -1;
+	}
+
+	var id = CALLBACKID++;
+	CALLBACKS[id] = obj;
+	return id;
+}
+
+function failcallback(obj) {
+	if (obj.http)
+		obj.callback({ type: 'error', body: 503 });
+	else
+		obj.callback(503);
+}
+
+// The worker ended, so it can't answer
+function failcallbacks(flow) {
+	for (var key in CALLBACKS) {
+		var obj = CALLBACKS[key];
+		if (obj.flow === flow) {
+			delete CALLBACKS[key];
+			setImmediate(failcallback, obj);
+		}
+	}
+}
+
+// Sets variables and notifies all instances
+function setvariables(flow, type, data) {
+	flow[type] = data;
+	for (var key in flow.meta.flow) {
+		var instance = flow.meta.flow[key];
+		instance[type] && instance[type](data);
+		instance.vary && instance.vary(type);
+	}
+}
+
 function Instance(instance, id) {
 	var self = this;
 	self.httproutes = {};
@@ -138,9 +185,7 @@ Instance.prototype.httprequest = function(opt, callback) {
 
 	var self = this;
 	if (self.flow.isworkerthread) {
-		var callbackid = callback ? (CALLBACKID++) : -1;
-		if (callbackid !== -1)
-			CALLBACKS[callbackid] = { id: self.flow.id, callback: callback };
+		var callbackid = newcallback(self.flow, callback, true);
 		self.flow.postMessage2({ TYPE: 'stream/httprequest', data: opt, callbackid: callbackid });
 	} else
 		httprequest(self.flow, opt, callback);
@@ -304,9 +349,7 @@ Instance.prototype.cmd = function(path, data) {
 Instance.prototype.send = function(id, data, callback) {
 	var self = this;
 	if (self.flow.isworkerthread) {
-		var callbackid = callback ? (CALLBACKID++) : -1;
-		if (callbackid !== -1)
-			CALLBACKS[callbackid] = { id: self.flow.id, callback: callback };
+		var callbackid = newcallback(self.flow, callback);
 		self.flow.postMessage2({ TYPE: 'stream/send', id: id, data: data, callbackid: callbackid });
 	} else
 		send(self.flow, id, data, callback);
@@ -328,9 +371,7 @@ Instance.prototype.exec = function(opt, callback) {
 
 	var self = this;
 	if (self.flow.isworkerthread) {
-		var callbackid = opt.callback ? (CALLBACKID++) : -1;
-		if (callbackid !== -1)
-			CALLBACKS[callbackid] = { id: self.flow.id, callback: opt.callback };
+		var callbackid = newcallback(self.flow, opt.callback);
 		self.flow.postMessage2({ TYPE: 'stream/exec', id: opt.id, uid: opt.uid, ref: opt.ref, vars: opt.vars, repo: opt.repo, data: opt.data, timeout: opt.timeout, callbackid: callbackid });
 	} else
 		exec(self.flow, opt);
@@ -401,9 +442,7 @@ Instance.prototype.socket = function(socket) {
 Instance.prototype.eval = function(msg, callback) {
 	var self = this;
 	if (self.flow.isworkerthread) {
-		var callbackid = callback ? (CALLBACKID++) : -1;
-		if (callback)
-			CALLBACKS[callbackid] = { id: self.flow.id, callback: callback };
+		var callbackid = newcallback(self.flow, callback);
 		self.flow.postMessage2({ TYPE: 'ui/message', data: msg, callbackid: callbackid });
 	} else
 		self.flow.proxy.message(msg, -1, callback);
@@ -455,10 +494,7 @@ Instance.prototype.kill = Instance.prototype.destroy = function() {
 	self.flow.$socket && self.flow.$socket.destroy();
 	self.flow.$client && self.flow.$client.destroy();
 
-	for (var key in CALLBACKS) {
-		if (CALLBACKS[key].id === self.id)
-			delete CALLBACKS[key];
-	}
+	failcallbacks(self.flow);
 
 	if (self.httproutes) {
 		for (var key in self.httproutes)
@@ -519,9 +555,7 @@ Instance.prototype.input = function(flowstreamid, fromid, toid, data, reference)
 Instance.prototype.add = function(id, body, callback) {
 	var self = this;
 	if (self.flow.isworkerthread) {
-		var callbackid = callback ? (CALLBACKID++) : -1;
-		if (callback)
-			CALLBACKS[callbackid] = { id: self.flow.id, callback: callback };
+		var callbackid = newcallback(self.flow, callback);
 		self.flow.postMessage2({ TYPE: 'stream/add', id: id, data: body, callbackid: callbackid });
 	} else {
 		self.flow.add(id, body, function(err) {
@@ -537,9 +571,7 @@ Instance.prototype.add = function(id, body, callback) {
 Instance.prototype.rem = function(id, callback) {
 	var self = this;
 	if (self.flow.isworkerthread) {
-		var callbackid = callback ? (CALLBACKID++) : -1;
-		if (callback)
-			CALLBACKS[callbackid] = { id: self.flow.id, callback: callback };
+		var callbackid = newcallback(self.flow, callback);
 		self.flow.postMessage2({ TYPE: 'stream/rem', id: id, callbackid: callbackid });
 	} else
 		self.flow.unregister(id, callback);
@@ -552,8 +584,7 @@ Instance.prototype.components = function(callback) {
 	var self = this;
 
 	if (self.flow.isworkerthread) {
-		var callbackid = CALLBACKID++;
-		CALLBACKS[callbackid] = { id: self.flow.id, callback: callback };
+		var callbackid = newcallback(self.flow, callback);
 		self.flow.postMessage2({ TYPE: 'stream/components', callbackid: callbackid });
 	} else
 		callback(null, self.flow.components(true));
@@ -592,8 +623,7 @@ Instance.prototype.io = function(id, callback) {
 	var self = this;
 
 	if (self.flow.isworkerthread) {
-		var callbackid = CALLBACKID++;
-		CALLBACKS[callbackid] = { id: self.flow.id, callback: callback };
+		var callbackid = newcallback(self.flow, callback);
 		self.flow.postMessage2({ TYPE: 'stream/io', id: id, callbackid: callbackid });
 		return self;
 	}
@@ -711,12 +741,7 @@ Instance.prototype.variables = function(variables) {
 		flow.$schema.variables = variables;
 		flow.postMessage2({ TYPE: 'stream/variables', data: variables });
 	} else {
-		flow.variables = variables;
-		for (var key in flow.meta.flow) {
-			var instance = flow.meta.flow[key];
-			instance.variables && instance.variables(flow.variables);
-			instance.vary && instance.vary('variables');
-		}
+		setvariables(flow, 'variables', variables);
 		flow.proxy.online && flow.proxy.send({ TYPE: 'flow/variables', data: variables });
 		flow.save();
 	}
@@ -733,12 +758,7 @@ Instance.prototype.variables2 = function(variables) {
 		flow.$schema.variables2 = variables;
 		flow.postMessage2({ TYPE: 'stream/variables2', data: variables });
 	} else {
-		flow.variables2 = variables;
-		for (var key in flow.meta.flow) {
-			var instance = flow.meta.flow[key];
-			instance.variables2 && instance.variables2(flow.variables2);
-			instance.vary && instance.vary('variables2');
-		}
+		setvariables(flow, 'variables2', variables);
 		flow.save();
 	}
 	return self;
@@ -748,8 +768,7 @@ Instance.prototype.export = function(callback) {
 	var self = this;
 	var flow = self.flow;
 	if (flow.isworkerthread) {
-		var callbackid = callback ? (CALLBACKID++) : -1;
-		CALLBACKS[callbackid] = { id: self.flow.id, callback: callback };
+		var callbackid = newcallback(self.flow, callback);
 		self.flow.postMessage2({ TYPE: 'stream/export', callbackid: callbackid });
 	} else
 		callback(null, self.flow.export2());
@@ -764,16 +783,19 @@ exports.init = function(meta, isworker, callback, nested) {
 exports.exec = function(id, opt) {
 	var fs = FLOWS[id];
 	if (fs)
-		fs.exec(id, opt);
+		fs.$instance.exec(opt);
 	else if (opt.callback)
 		opt.callback(404);
 };
 
 exports.eval = function(id, opt) {
 	var fs = FLOWS[id];
-	if (fs)
-		fs.eval(id, opt);
-	else if (opt.callback)
+	if (fs) {
+		// The callback can't be sent to the worker
+		var callback = opt.callback;
+		opt.callback = undefined;
+		fs.$instance.eval(opt, callback);
+	} else if (opt.callback)
 		opt.callback(404);
 };
 
@@ -791,7 +813,12 @@ exports.input = function(ffsid, fid, tfsid, tid, data, reference) {
 
 exports.trigger = function(flowstreamid, id, data) {
 	var fs = FLOWS[flowstreamid];
-	fs && fs.trigger(id, data);
+	if (fs) {
+		if (fs.isworkerthread)
+			fs.$instance.trigger(id, data);
+		else
+			fs.trigger(id, data);
+	}
 };
 
 exports.refresh = function(id, type) {
@@ -807,6 +834,25 @@ exports.rpc = function(name, callback) {
 
 exports.version = VERSION;
 
+// Executes the message in the instance, an exception finishes the message with the error
+function execmessage(self, instance, msg, input) {
+	try {
+		if (instance.message)
+			instance.message(msg);
+		else
+			instance['message_' + input](msg);
+	} catch (e) {
+		if (!msg.isdestroyed)
+			msg.error = e.toString();
+		try {
+			self.error(e, 'instance_message', instance.component, instance.id);
+		} finally {
+			msg.destroy();
+		}
+	}
+}
+
+// "callback" can be a function or an identifier of the callback in the main process
 function send(self, id, data, callback) {
 
 	var index = id.lastIndexOf('/');
@@ -841,15 +887,15 @@ function send(self, id, data, callback) {
 			instance = instances[id];
 	}
 
-	if (!instance) {
+	if (callback === -1)
+		callback = null;
+
+	if (!instance || (!instance.message && !instance['message_' + input])) {
 		if (callback) {
-			if (Parent) {
-				let opt = {};
-				opt.callbackid = callback;
-				opt.data = { error: 404 };
-				Parent.postMessage(opt);
-			} else
+			if (typeof(callback) === 'function')
 				callback(404);
+			else
+				Parent.postMessage({ TYPE: 'stream/send', callbackid: callback, data: { error: 404 }});
 		}
 		return;
 	}
@@ -870,17 +916,13 @@ function send(self, id, data, callback) {
 		output.duration = Date.now() - msg.duration;
 		output.meta = { id: instance.id, component: instance.component };
 
-		if (Parent) {
-			let opt = {};
-			opt.TYPE = 'stream/send';
-			opt.callbackid = callback;
-			opt.data = output;
-			Parent.postMessage(opt);
-		} else
+		if (typeof(callback) === 'function')
 			callback(output.error, output);
+		else
+			Parent.postMessage({ TYPE: 'stream/send', callbackid: callback, data: output });
 	});
 
-	instance.message(msg);
+	execmessage(self, instance, msg, input);
 }
 
 function exec(self, opt) {
@@ -932,26 +974,25 @@ function exec(self, opt) {
 					output.duration = Date.now() - msg.duration;
 					output.meta = { id: instance.id, component: instance.component };
 
-					if (Parent) {
-						if (opt.callbackid !== -1) {
-							opt.repo = undefined;
-							opt.vars = undefined;
-							opt.data = output;
-							Parent.postMessage(opt);
-						}
-					} else if (opt.callback)
+					if (opt.callback) {
 						opt.callback(output.error, output);
+					} else if (Parent && opt.callbackid) {
+						opt.repo = undefined;
+						opt.vars = undefined;
+						opt.data = output;
+						Parent.postMessage(opt);
+					}
 				});
 			}
 
 			if (opt.timeout)
 				msg.totaltimeout(opt.timeout);
 
-			instance.message(msg);
+			execmessage(self, instance, msg);
 
 		} else if (opt.callback) {
 			opt.callback(404);
-		} else if (Parent && opt.callbackid !== -1) {
+		} else if (Parent && opt.callbackid && opt.callbackid !== -1) {
 			opt.repo = undefined;
 			opt.vars = undefined;
 			opt.data = { error: 404 };
@@ -964,7 +1005,7 @@ function exec(self, opt) {
 		if (!target.length) {
 			if (opt.callback) {
 				opt.callback(404);
-			} else if (Parent && opt.callbackid !== -1) {
+			} else if (Parent && opt.callbackid && opt.callbackid !== -1) {
 				opt.repo = undefined;
 				opt.vars = undefined;
 				opt.data = { error: 404 };
@@ -988,13 +1029,13 @@ function httprequest(self, opt, callback) {
 			// data.status {Number}
 			// data.headers {Object}
 			// data.body {Buffer}
-			if (Parent)
+			if (typeof(callback) !== 'function')
 				Parent.postMessage({ TYPE: 'stream/httpresponse', data: data, callbackid: callback });
 			else
 				callback(data);
 		});
 	} else {
-		if (Parent)
+		if (typeof(callback) !== 'function')
 			Parent.postMessage({ TYPE: 'stream/httpresponse', data: { type: 'error', body: 404 }, callbackid: callback });
 		else
 			callback({ type: 'error', body: 404 });
@@ -1278,21 +1319,13 @@ function init_current(meta, callback, nested) {
 					break;
 
 				case 'stream/variables':
-					flow.variables = msg.data;
-					for (let key in flow.meta.flow) {
-						let instance = flow.meta.flow[key];
-						instance.variables && instance.variables(flow.variables);
-					}
+					setvariables(flow, 'variables', msg.data);
 					flow.proxy.online && flow.proxy.send({ TYPE: 'flow/variables', data: msg.data });
 					flow.save();
 					break;
 
 				case 'stream/variables2':
-					flow.variables2 = msg.data;
-					for (let key in flow.meta.flow) {
-						let instance = flow.meta.flow[key];
-						instance.variables2 && instance.variables2(flow.variables2);
-					}
+					setvariables(flow, 'variables2', msg.data);
 					flow.save();
 					break;
 
@@ -1338,7 +1371,7 @@ function init_current(meta, callback, nested) {
 		flow.proxy.httproute = function(url, callback, instance) {
 			if (!flow.$schema || !flow.$schema.readonly) {
 				if (callback)
-					flow.httproutes[url] = { id: instance.id, component: instance.component, callback: callback };
+					flow.httproutes[url] = { id: instance?.id, component: instance?.component, callback: callback };
 				else
 					delete flow.httproutes[url];
 				Parent.postMessage({ TYPE: 'stream/httproute', data: { url: url, remove: callback == null }});
@@ -1443,10 +1476,10 @@ function init_current(meta, callback, nested) {
 				flow.$instance.onsave && flow.$instance.onsave(data);
 		};
 
-		flow.proxy.httproute = function(url, callback, instanceid) {
+		flow.proxy.httproute = function(url, callback, instance) {
 			if (!flow.$schema || !flow.$schema.readonly) {
 				if (callback)
-					flow.httproutes[url] = { id: instanceid, callback: callback };
+					flow.httproutes[url] = { id: instance?.id, component: instance?.component, callback: callback };
 				else
 					delete flow.httproutes[url];
 				flow.$instance.onhttproute && flow.$instance.onhttproute(url, callback == null);
@@ -1560,6 +1593,7 @@ function init_worker(meta, type, callback) {
 
 	var restart = function(code) {
 		worker.$terminated = true;
+		failcallbacks(worker);
 		setTimeout(function(worker, code) {
 			worker.$socket && setTimeout(socket => socket && socket.destroy(), 2000, worker.$socket);
 			worker.$client && setTimeout(client => client && client.destroy(), 2000, worker.$client);
@@ -1952,10 +1986,21 @@ exports.client = function(flow, socket) {
 function MAKEFLOWSTREAM(meta) {
 
 	var flow = F.TFlowStream.create(meta.id, function(err, type, componentid, instanceid) {
+
+		// Some errors contain the entire instance
+		if (componentid && typeof(componentid) === 'object') {
+			instanceid = componentid.id;
+			componentid = componentid.component;
+		}
+
 		if (isFLOWSTREAMWORKER) {
 			Parent.postMessage({ TYPE: 'stream/error', error: err.toString(), stack: err.stack, source: type, id: instanceid, component: componentid });
 		} else {
-			this.$instance.onerror(err, type, null, componentid, err.stack);
+			let instance = flow.$instance;
+			if (instance && instance.onerror)
+				instance.onerror(err, type, instanceid, componentid, err.stack);
+			else
+				F.error(err, 'FlowStream | ' + type, meta.id);
 		}
 	});
 
@@ -2039,23 +2084,33 @@ function MAKEFLOWSTREAM(meta) {
 	};
 
 	var saveforce = function() {
-		saveid && clearTimeout(saveid);
 		saveid = null;
-		if (!flow.$destroyed)
+		if (!flow.$destroyed && flow.meta) {
+			!flow.loading && flow.cleanforce();
 			flow.proxy.save(flow.export2());
+		}
+	};
+
+	var syncid = null;
+
+	var syncforce = function() {
+		syncid = null;
+		for (var key in flow.sockets)
+			flow.sockets[key].synchronize();
 	};
 
 	var save = function() {
 
 		// reloads TMS
-		for (var key in flow.sockets)
-			flow.sockets[key].synchronize();
+		if (!syncid)
+			syncid = setTimeout(syncforce, 100);
 
 		if (flow.$schema && flow.$schema.readonly)
 			return;
 
-		clearTimeout(saveid);
-		saveid = setTimeout(saveforce, 5000);
+		// The timer isn't prolonged by next changes, otherwise often changes would never be saved
+		if (!saveid)
+			saveid = setTimeout(saveforce, 5000);
 	};
 
 	flow.save = function() {
@@ -2101,7 +2156,7 @@ function MAKEFLOWSTREAM(meta) {
 				}
 			}
 		}
-		is && flow.proxy.send({ TYPE: 'flow/activities', data: flow.activities }, 1);
+		is && flow.proxy.send({ TYPE: 'flow/activities', data: flow.activities }, 0);
 	};
 
 	flow.rpc = function(name, data, callback) {
@@ -2119,11 +2174,7 @@ function MAKEFLOWSTREAM(meta) {
 	flow.proxy = {};
 
 	flow.proxy.variables = function(data) {
-		flow.variables = data;
-		for (var key in flow.meta.flow) {
-			var instance = flow.meta.flow[key];
-			instance.variables && instance.variables(flow.variables);
-		}
+		setvariables(flow, 'variables', data);
 		var msg = {};
 		msg.TYPE = 'flow/variables';
 		msg.data = data;
@@ -2325,11 +2376,7 @@ function MAKEFLOWSTREAM(meta) {
 				break;
 
 			case 'variables':
-				flow.variables = msg.data;
-				for (var key in flow.meta.flow) {
-					var instance = flow.meta.flow[key];
-					instance.variables && instance.variables(flow.variables);
-				}
+				setvariables(flow, 'variables', msg.data);
 				msg.TYPE = 'flow/variables';
 				flow.proxy.online && flow.proxy.send(msg);
 				callback && callback(msg);
@@ -2500,6 +2547,10 @@ function MAKEFLOWSTREAM(meta) {
 				}
 
 				flow.unregister(msg.id, function() {
+					msg.TYPE = 'flow/component_remove';
+					msg.error = null;
+					flow.proxy.online && flow.proxy.send(msg, 1, clientid);
+					callback && callback(msg);
 					refresh_components();
 					refresh_activities(msg.id);
 					save();
@@ -2579,12 +2630,16 @@ function MAKEFLOWSTREAM(meta) {
 		// Each 9 seconds
 		if (notifier % 3 === 0) {
 			notifier = 0;
-			if (Parent || Flow.$events.stats) {
+			let id = flow.$schema.id;
+			if (Parent || Flow.$events.stats || Flow.$events[id]) {
 				let pstats = { paused: flow.paused, messages: flow.stats.messages, pending: flow.stats.pending, memory: flow.stats.memory, minutes: flow.stats.minutes, errors: flow.stats.errors, mm: flow.stats.mm, pid: process.pid };
 				if (Parent)
 					Parent.postMessage({ TYPE: 'stream/stats', data: pstats });
-				else if (Flow.$events.stats)
-					Flow.emit(flow.$schema.id, pstats);
+				else {
+					Flow.$events.stats && Flow.emit('stats', id, pstats);
+					// Obsolete, use the event "stats"
+					Flow.$events[id] && Flow.emit(id, pstats);
+				}
 			}
 		}
 
@@ -2650,6 +2705,13 @@ function MAKEFLOWSTREAM(meta) {
 			instance.$statusdelay = null;
 		}
 
+		if (instance.$statustimer) {
+			clearTimeout(instance.$statustimer);
+			instance.$statustimer = null;
+		}
+
+		flow.$publishers = null;
+
 		for (var key in flow.httproutes) {
 			var route = flow.httproutes[key];
 			if (route && route.id === instance.id)
@@ -2660,6 +2722,7 @@ function MAKEFLOWSTREAM(meta) {
 	flow.onconnect = function(instance) {
 
 		instance.env = instance.main.env;
+		flow.$publishers = null;
 
 		instance.httproute = function(url, callback) {
 			flow.proxy.httproute(url, callback, instance);
@@ -2689,7 +2752,7 @@ function MAKEFLOWSTREAM(meta) {
 			item.tab = instance.tab;
 
 			if (!flow.loading) {
-				flow.cleanforce();
+				flow.clean();
 				save();
 			}
 
@@ -2761,14 +2824,33 @@ function MAKEFLOWSTREAM(meta) {
 		if (flow.errors.length > 10)
 			flow.errors.pop();
 
+		// It sends the error to the designer too
 		flow.proxy.error(err, source, this);
-		flow.proxy.online && flow.proxy.send({ TYPE: 'flow/error', error: err, id: obj.id, ts: obj.ts, source: source });
+	};
+
+	var sendstatustimer = function(instance) {
+		instance.$statustimer = null;
+		if (instance.$statuschanged)
+			sendstatus(instance);
+	};
+
+	// The first status is sent immediately, next statuses are sent max. each 100 ms (only the last one)
+	var sendstatus = function(instance) {
+		if (instance.$statustimer) {
+			instance.$statuschanged = true;
+		} else {
+			instance.$statuschanged = false;
+			if (flow.proxy.online) {
+				flow.proxy.send({ TYPE: 'flow/status', id: instance.id, data: instance.$status });
+				instance.$statustimer = setTimeout(sendstatustimer, 100, instance);
+			}
+		}
 	};
 
 	var sendstatusforce = function(instance) {
 		instance.$statusdelay = null;
 		if (instance.$status != null) {
-			flow.proxy.online && flow.proxy.send({ TYPE: 'flow/status', id: instance.id, data: instance.$status });
+			sendstatus(instance);
 			flow.$events.status && flow.emit('status', instance, instance.$status);
 		}
 	};
@@ -2831,7 +2913,7 @@ function MAKEFLOWSTREAM(meta) {
 
 		if (data != null) {
 			flow.proxy.online && flow.proxy.send({ TYPE: 'flow/dashboard', id: instance.id, data: data });
-			flow.$events.dashboard && flow.emit('dashboard', instance, instance.data);
+			flow.$events.dashboard && flow.emit('dashboard', instance, data);
 		}
 
 	};
@@ -2913,9 +2995,19 @@ function MAKEFLOWSTREAM(meta) {
 }
 
 // TMS implementation:
-TMS.check = function(item, callback) {
+TMS.check = function(item, fn) {
 
 	var client = F.websocketclient();
+
+	// Closing of the connection emits next events
+	var callback = function(err, meta) {
+		if (fn) {
+			var tmp = fn;
+			fn = null;
+			clearTimeout(client.timeout);
+			tmp(err, meta);
+		}
+	};
 
 	if (item.token)
 		client.headers['x-token'] = item.token;
@@ -2965,6 +3057,25 @@ function makemodel(item) {
 	return { url: item.url, token: item.token, error: item.error };
 }
 
+// Returns all instances of the component, the list is cleaned when an instance is connected or disconnected
+function findpublishers(fs, id) {
+
+	if (!fs.$publishers) {
+		fs.$publishers = {};
+		for (let key in fs.meta.flow) {
+			let instance = fs.meta.flow[key];
+			if (instance.component) {
+				if (fs.$publishers[instance.component])
+					fs.$publishers[instance.component].push(instance);
+				else
+					fs.$publishers[instance.component] = [instance];
+			}
+		}
+	}
+
+	return fs.$publishers[id] || F.EMPTYARRAY;
+}
+
 TMS.connect = function(fs, sourceid, callback) {
 
 	if (fs.sockets[sourceid]) {
@@ -2985,7 +3096,7 @@ TMS.connect = function(fs, sourceid, callback) {
 		var cb = client.callbacks[callbackid];
 		if (cb) {
 			delete client.callbacks[callbackid];
-			cb(new ErrorBuilder().push(408).output());
+			cb.callback(new F.ErrorBuilder().push(408).output());
 		}
 	};
 
@@ -3115,11 +3226,8 @@ TMS.connect = function(fs, sourceid, callback) {
 					let data = F.TJSONSchema.transform(tmp, err, msg.data, true);
 					if (data) {
 						let id = 'pub' + item.id + 'X' + msg.id;
-						for (let key in fs.meta.flow) {
-							let flow = fs.meta.flow[key];
-							if (flow.component === id)
-								flow.process(data, client);
-						}
+						for (let instance of findpublishers(fs, id))
+							instance.process && instance.process(data, client);
 					}
 				}
 

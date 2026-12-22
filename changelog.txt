@@ -155,6 +155,13 @@
 - fixed `FlowStream`: `instance.send()` ignored disabled and paused connections, `instance.send(null, data)` gave the same data to more receivers
 - fixed `FlowStream`: `flow.rewrite()` was not executed during loading, `flow.load()` and `flow.rewrite()` return errors of components
 - fixed `FlowStream`: missing `$.id` and `$.previd` in next components, `$.vars` and `$.cache` in messages from `flow.trigger()` and `instance.outputschemas`
+- improved performance of `Flow`: `instance.save()` cleans the design later, statuses are sent to the designer max. each 100 ms, faster messages from TMS
+- improved `Flow`: the event `stats` is emitted in the main thread too, `Flow.on(flow_id)` is obsolete
+- fixed `Flow`: the design was never saved when some instance called `instance.save()` more often than each 5 seconds
+- fixed `Flow`: `flow.exec()` and `flow.send()` with an exception in the component, with a missing instance and during a restart of the worker execute the callback with an error
+- fixed `Flow`: `exec()`, `eval()` and `trigger()` in `Flow.module`, `instance.vary()` in the worker, removing of HTTP routes in the main thread, identifiers in `onerror()`
+- fixed `Flow`: timeout of TMS calls, saving of a TMS source executed the callback twice
+- fixed `Flow` designer: duplicated errors, an answer for `component_remove`, cleaned activities and data in the event `dashboard`
 
 ========================
 0.0.20

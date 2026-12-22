@@ -74,6 +74,7 @@ tests.push('common/streamers-fixes.js');
 tests.push('common/proxy-tunnel.js');
 tests.push('common/websocket-messages.js');
 tests.push('common/flowstream-fixes.js');
+tests.push('common/flowstream-module.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');
