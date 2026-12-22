@@ -1,222 +1,450 @@
 // Supported:
-// - condition: IF, ELSE, ELSE IF, FI
+// - conditions: IF, ELSE, ELSE IF, FI, AND, OR (the operator "=" compares values in the condition)
 // - custom helpers: HELPERNAME(arg1, arg2)
 // - user defined values: "1" (number), "TEXT" (text), "TRUE" (boolean), "FALSE" boolean, "YES" boolean, "NO" boolean
+// - keywords: TRUE, FALSE, YES, NO, OK, NULL
 // - returning via return keyword
 // - supports lower/upper case (but properties in the model/helpers must be in the lower case)
 // - #temporary
+// - operators: + - * / % = == != <> < > <= >= && || ! ?: += -= etc.
+// - arrays and objects: [1, 2], { "key": value }, items[0].name
+// - comments: // comment
 /*
 	IF something >= 10
 		RETURN something * 10;
 	FI
 */
 
+'use strict';
+
 const AsyncFunction = async function () {}.constructor;
 
-function findkeywords(line, keywords, replace, allowedbeg, allowedend) {
+const REG_WHITE = /(?:[^\S\n]|\/\/[^\n]*|\/\*[^]*?\*\/)+/y;
+const REG_NAME = /[\p{ID_Start}_]\p{ID_Continue}*/uy;
+const REG_NUMBER = /(?:\d+(?:\.\d+)?|\.\d+)/y;
+const REG_TEXT = /"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'/y;
+const REG_OPERATOR = /===|!==|\*\*=|>>=|<<=|\?\?=|&&=|\|\|=|==|!=|<=|>=|=>|=<|<>|&&|\|\||\?\?|\+\+|--|\*\*|>>|<<|[-+*/%&|^]=|[-+*/%&|^~!=<>?:]/y;
+const REG_ESCAPE = /\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|(.))/gi;
+const REG_TEXTNUMBER = /^(?:\d+(?:[.,]\d*)?|[.,]\d+)$/;
 
-	var white = [' ', '\t', ';'];
+const ESCAPE = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', '0': '\0' };
+const KEYWORDS = { return: 1, if: 1, else: 1, fi: 1, and: 1, or: 1 };
+const VALUES = { true: 'true', yes: 'true', ok: 'true', false: 'false', no: 'false', null: 'null' };
+const OPERATORS = { '=>': '>=', '=<': '<=', '<>': '!=' };
+const ASSIGN = { '=': 1, '+=': 1, '-=': 1, '*=': 1, '/=': 1, '%=': 1, '&=': 1, '|=': 1, '^=': 1, '**=': 1, '>>=': 1, '<<=': 1, '??=': 1, '&&=': 1, '||=': 1 };
+const UNARY = { '+': 1, '-': 1, '!': 1, '~': 1, '++': 1, '--': 1 };
+const BRACKETS = { '(': ')', '[': ']', '{': '}' };
 
-	for (var keyword of keywords) {
+// These properties can execute a code or modify prototypes
+const FORBIDDEN = new Set(['constructor', 'prototype', '__proto__']);
+const KEYFN = 'var key=function(val){val=typeof(val)===\'number\'?val:(val+\'\');if((/^(constructor|prototype|__proto__)$/).test(val))throw new Error(\'Macro: Property "\'+val+\'" is not allowed\');return val};\n';
 
-		var reg = new RegExp(keyword, 'gi');
-		var match = line.match(reg);
-
-		if (!match)
-			continue;
-
-		var index = 0;
-
-		for (var m of match) {
-
-			index = line.indexOf(m);
-
-			if (index === -1)
-				break;
-
-			var beg = line.substring(index - 1, index);
-
-			if (index === 0 || white.includes(beg) || (allowedbeg && allowedbeg.includes(beg))) {
-				var length = index + m.length;
-				var end = line.substring(length, length + 1);
-
-				if (!end || white.includes(end) || (allowedend && allowedend.includes(end))) {
-					var output = replace(m);
-					line = line.substring(0, index) + output + line.substring(length);
-				}
-			}
-		}
-	}
-	return line;
+function error(line, message) {
+	throw new Error('Macro (line ' + line + '): ' + message);
 }
 
-function prepareline(str, meta, isasync) {
+function read(reg, str, index) {
+	reg.lastIndex = index;
+	return reg.exec(str);
+}
 
-	str = str.trim();
+function unescape(value) {
+	return value.indexOf('\\') === -1 ? value : value.replace(REG_ESCAPE, (text, unicode, hex, char) => char ? (ESCAPE[char] || char) : String.fromCharCode(parseInt(unicode || hex, 16)));
+}
 
-	if (str.substring(0, 2) === '//')
-		return;
+// Splits the macro to tokens: { type, value, line }
+function tokenize(str) {
 
-	// User defined values
-	str = str.replace(/(".*?")|('.*?')/g, function(text) {
+	let tokens = [];
+	let index = 0;
+	let line = 1;
 
-		var key = '@' + meta.indexer + '@';
+	while (index < str.length) {
 
-		text = text.substring(1, text.length - 1);
-		if ((/^[0-9.,]+$/).test(text)) {
-			text = text.parseFloat();
-		} else {
-			var boolean = text.toLowerCase();
-			if (boolean === 'true' || boolean === 'false')
-				text = boolean === 'true';
-			else
-				text = '"' + text + '"';
+		let m = read(REG_WHITE, str, index);
+		if (m) {
+			for (let c of m[0])
+				c === '\n' && line++;
+			index += m[0].length;
+			continue;
 		}
 
-		meta.keywords[key] = text;
-		meta.indexer++;
-		return key;
-	});
+		let c = str[index];
 
-	if (str.indexOf(';') !== -1) {
-		var lines = str.split(';');
-		for (var m of lines)
-			m = prepareline(m, meta, isasync);
-		return lines.join('\n');
+		if (c === '\n' || c === ';') {
+			tokens.push({ type: 'end', value: c, line: line });
+			c === '\n' && line++;
+			index++;
+			continue;
+		}
+
+		if (c === '"' || c === '\'') {
+			m = read(REG_TEXT, str, index);
+			if (!m)
+				error(line, 'Text is not closed');
+			tokens.push({ type: 'text', value: unescape(m[1] == null ? m[2] : m[1]), line: line });
+			index += m[0].length;
+			continue;
+		}
+
+		m = read(REG_NAME, str, c === '#' ? (index + 1) : index);
+		if (m) {
+			tokens.push({ type: c === '#' ? 'tmp' : 'name', value: m[0].toLowerCase(), line: line });
+			index += m[0].length + (c === '#' ? 1 : 0);
+			continue;
+		}
+
+		m = read(REG_NUMBER, str, index);
+		if (m) {
+			index += m[0].length;
+			if (read(REG_NAME, str, index))
+				error(line, 'Invalid number');
+			tokens.push({ type: 'number', value: m[0], line: line });
+			continue;
+		}
+
+		m = read(REG_OPERATOR, str, index);
+		if (m) {
+			tokens.push({ type: 'operator', value: OPERATORS[m[0]] || m[0], line: line });
+			index += m[0].length;
+			continue;
+		}
+
+		if (!'()[]{},.'.includes(c))
+			error(line, 'Unexpected character "' + String.fromCodePoint(str.codePointAt(index)) + '"');
+
+		tokens.push({ type: c, value: c, line: line });
+		index++;
 	}
 
-	// Return
-	str = findkeywords(str, ['return'], function(text) {
-		var key = '@' + meta.indexer + '@';
-		meta.keywords[key] = text.toLowerCase();
-		meta.indexer++;
-		return key;
-	});
+	return tokens;
+}
 
-	// End condition
-	str = findkeywords(str, ['fi'], function() {
-		return '}';
-	});
-
-	// Boolean
-	str = findkeywords(str, ['true', 'false', 'yes', 'no', 'ok'], function(text) {
-		text = text.toLowerCase();
-		return text === 'yes' || text === 'true' || text === 'ok';
-	}, ['('], [')']);
-
-	// AND OR
-	str = findkeywords(str, ['and', 'or'], function(text) {
-		return text.toLowerCase().replace(/and/g, '&&').replace(/or/g, '||');
-	});
-
-	// Conditions
-	var lower = str.toLowerCase();
-	var index = lower.indexOf('else');
-	if (index !== -1) {
-		var tmp = str.substring(index);
-		var tmplower = tmp.toLowerCase();
-		str = str.substring(0, index) + '}' + tmp + (tmplower.indexOf('else if') === -1 ? '{' : '');
+function parsevalue(text) {
+	if (REG_TEXTNUMBER.test(text))
+		return parseFloat(text.replace(',', '.')) + '';
+	switch (text.toLowerCase()) {
+		case 'true':
+		case 'yes':
+			return 'true';
+		case 'false':
+		case 'no':
+			return 'false';
 	}
+	return JSON.stringify(text);
+}
 
-	if (lower.indexOf('if ') !== -1) {
-		str = str.replace(/.=./g, function(text) {
-			if (text[0] === '>' || text[0] === '<' || text[0] === '=' || (text[1] === '=' && text[2] === '='))
-				return text;
-			if (text[2] === '>' || text[2] === '<')
-				return text[2] + text[1] + text[0];
-			if (text[1] === '=')
-				return text[0] + '=' + text[1] + text[2];
-			return text;
-		}) + '){';
-	}
+function property(token) {
+	if (FORBIDDEN.has(token.value))
+		error(token.line, 'Property "' + token.value + '" is not allowed');
+	return '.' + token.value;
+}
 
-	// Conditions
-	str = str.replace(/(\s)?(else|else\sif|if)(\s)?/ig, function(text) {
-		var key = '@' + meta.indexer + '@';
-		meta.keywords[key] = text.replace(/if(\s)/i, 'if(').replace(/else/i, 'else');
-		meta.indexer++;
-		return key;
-	});
+function describe(token) {
+	return token.type === 'end' ? 'end of the line' : ('"' + token.value + '"');
+}
 
-	// Conditions
-	str = findkeywords(str, ['else', 'else if', 'if'], function(text) {
-		text = text.toLowerCase();
-		var key = '@' + meta.indexer + '@';
-		meta.keywords[key] = text.replace(/if(\s)/i, 'if(').replace(/else/i, 'else');
-		meta.indexer++;
-		return key;
-	});
+// Generates JavaScript, the output contains only known tokens
+function generate(tokens, meta, isasync) {
 
-	// Null
-	str = findkeywords(str, ['null'], function(text) {
-		var key = '@' + meta.indexer + '@';
-		text = text.toLowerCase();
-		meta.keywords[key] = text.replace(/null/i, 'null');
-		meta.indexer++;
-		return key;
-	});
+	let builder = [];
+	let conditions = [];
+	let index = 0;
 
-	// Helpers
-	str = str.replace(/[a-z0-9_]+\((\))?/ig, function(text) {
-		var key = '@' + meta.indexer + '@';
-		var index = text.indexOf('(');
-		meta.keywords[key] = (isasync ? 'await ' : '') + 'helpers.' + (text.substring(0, index) + '.call(model' + (text.substring(index) === '()' ? ')' : ',')).toLowerCase();
-		meta.indexer++;
-		return key;
-	});
+	let iskeyword = token => token.type === 'name' && KEYWORDS[token.value] === 1;
 
-	// Temporary variables
-	str = str.replace(/#[a-z0-9_.]+./ig, function(text) {
+	// Reads one expression, "iscondition" changes "=" to "=="
+	let expression = function(iscondition) {
 
-		var last = text[text.length - 1];
-		if (last === '@')
-			text = text.substring(0, text.length - 1);
+		let output = [];
+		let brackets = [];
+
+		// {Number} 0: a value is expected, 1: a value, 2: a value which can be modified
+		let state = 0;
+		let token;
+
+		for (; index < tokens.length; index++) {
+
+			token = tokens[index];
+
+			let next = tokens[index + 1] || { type: 'end' };
+			let parent = brackets[brackets.length - 1];
+
+			if (token.type === 'end') {
+				if (parent && token.value === '\n')
+					continue;
+				break;
+			}
+
+			switch (token.type) {
+
+				case 'name':
+
+					if (token.value === 'and' || token.value === 'or') {
+						if (!state)
+							error(token.line, 'Unexpected ' + describe(token));
+						output.push(token.value === 'and' ? '&&' : '||');
+						state = 0;
+						continue;
+					}
+
+					if (iskeyword(token)) {
+						if (parent || !state)
+							error(token.line, 'Unexpected ' + describe(token));
+						return output.join(' ');
+					}
+
+					if (state)
+						error(token.line, 'Unexpected ' + describe(token));
+
+					// Key in the object
+					if (parent && parent.iskey) {
+						if (next.value !== ':')
+							error(token.line, 'Invalid object');
+						property(token);
+						output.push('"' + token.value + '":');
+						parent.iskey = false;
+						index++;
+						continue;
+					}
+
+					if (next.type === '(') {
+						property(token);
+						output.push((isasync ? '(await ' : '') + 'helpers.' + token.value + '.call(model' + ((tokens[index + 2] || next).type === ')' ? '' : ','));
+						brackets.push({ type: ')', line: token.line, call: true });
+						index++;
+						continue;
+					}
+
+					if (typeof(VALUES[token.value]) === 'string' && next.type !== '.' && (iscondition || next.value !== '=')) {
+						output.push(VALUES[token.value]);
+						state = 1;
+						continue;
+					}
+
+					output.push('model' + property(token));
+					state = 2;
+					break;
+
+				case 'tmp':
+					if (state)
+						error(token.line, 'Unexpected "#' + token.value + '"');
+					output.push('tmp' + property(token));
+					state = 2;
+					break;
+
+				case 'text':
+				case 'number':
+
+					if (state)
+						error(token.line, 'Unexpected ' + describe(token));
+
+					if (parent && parent.iskey) {
+						if (next.value !== ':')
+							error(token.line, 'Invalid object');
+						property(token);
+						output.push(JSON.stringify(token.value) + ':');
+						parent.iskey = false;
+						index++;
+						continue;
+					}
+
+					output.push(token.type === 'text' ? parsevalue(token.value) : token.value);
+					state = 1;
+					break;
+
+				case '.':
+					if (!state || next.type !== 'name')
+						error(token.line, 'Unexpected "."');
+					if ((tokens[index + 2] || next).type === '(')
+						error(token.line, 'Method "' + next.value + '()" is not supported, use a helper');
+					output.push(output.pop() + property(next));
+					state = 2;
+					index++;
+					break;
+
+				case '(':
+				case '{':
+					if (state || (parent && parent.iskey))
+						error(token.line, 'Unexpected ' + describe(token));
+					output.push(token.type);
+					brackets.push({ type: BRACKETS[token.type], line: token.line, iskey: token.type === '{' });
+					break;
+
+				case '[':
+
+					if (parent && parent.iskey)
+						error(token.line, 'Invalid object');
+
+					if (state) {
+						// Index
+						let dynamic = (next.type !== 'number' && next.type !== 'text') || (tokens[index + 2] || next).type !== ']';
+						if (dynamic)
+							meta.iskey = true;
+						else
+							property(next);
+						output.push(dynamic ? '[key(' : '[');
+						brackets.push({ type: ']', line: token.line, index: true, close: dynamic ? ')]' : ']' });
+					} else {
+						output.push('[');
+						brackets.push({ type: ']', line: token.line });
+					}
+
+					state = 0;
+					break;
+
+				case ')':
+				case ']':
+				case '}':
+
+					if (!parent || parent.type !== token.type)
+						error(token.line, 'Unexpected ' + describe(token));
+
+					// A value is missing, empty brackets are allowed only in helpers, arrays and objects
+					if (!state && (parent.index || parent.next || (token.type === ')' && !parent.call) || (token.type === '}' && !parent.iskey) || !BRACKETS[tokens[index - 1].type]))
+						error(token.line, 'Unexpected ' + describe(token));
+
+					brackets.pop();
+					output.push((parent.close || token.type) + (parent.call && isasync ? ')' : ''));
+					state = parent.index ? 2 : 1;
+					break;
+
+				case ',':
+					if (!parent || !state || parent.index || (parent.type === ')' && !parent.call))
+						error(token.line, 'Unexpected ","');
+					output.push(',');
+					parent.next = true;
+					parent.iskey = parent.type === '}';
+					state = 0;
+					break;
+
+				case 'operator':
+
+					if (parent && parent.iskey)
+						error(token.line, 'Invalid object');
+
+					if (state) {
+						if (token.value === '++' || token.value === '--') {
+							if (state !== 2)
+								error(token.line, 'Unexpected ' + describe(token));
+							output.push(token.value);
+							state = 1;
+							continue;
+						}
+
+						if (token.value === '!' || token.value === '~')
+							error(token.line, 'Unexpected ' + describe(token));
+
+						if (ASSIGN[token.value] === 1 && !(iscondition && token.value === '=') && state !== 2)
+							error(token.line, 'Value can\'t be assigned');
+
+						output.push(iscondition && token.value === '=' ? '==' : token.value);
+						state = 0;
+					} else if (UNARY[token.value] === 1)
+						output.push(token.value);
+					else
+						error(token.line, 'Unexpected ' + describe(token));
+					break;
+			}
+		}
+
+		if (brackets.length)
+			error(brackets[brackets.length - 1].line, 'Missing "' + brackets[brackets.length - 1].type + '"');
+
+		if (output.length && !state)
+			error((tokens[index - 1] || token).line, 'Expression is not complete');
+
+		return output.join(' ');
+	};
+
+	let condition = function(token) {
+		index++;
+		let output = expression(true);
+		if (!output)
+			error(token.line, 'Condition is empty');
+		return output;
+	};
+
+	while (index < tokens.length) {
+
+		let token = tokens[index];
+
+		if (token.type === 'end') {
+			index++;
+			continue;
+		}
+
+		if (iskeyword(token)) {
+
+			let parent = conditions[conditions.length - 1];
+
+			switch (token.value) {
+
+				case 'return':
+					index++;
+					builder.push(('return ' + expression()).trim() + ';');
+					break;
+
+				case 'if':
+					conditions.push({ line: token.line });
+					builder.push('if(' + condition(token) + '){');
+					break;
+
+				case 'else':
+
+					if (!parent || parent.iselse)
+						error(token.line, 'Unexpected "else"');
+
+					index++;
+					token = tokens[index];
+
+					if (token && token.type === 'name' && token.value === 'if')
+						builder.push('}else if(' + condition(token) + '){');
+					else {
+						parent.iselse = true;
+						builder.push('}else{');
+					}
+					break;
+
+				case 'fi':
+					if (!parent)
+						error(token.line, 'Unexpected "fi"');
+					conditions.pop();
+					builder.push('}');
+					index++;
+					break;
+
+				default:
+					error(token.line, 'Unexpected ' + describe(token));
+					break;
+			}
+
+		} else if (token.type === '{')
+			error(token.line, 'Unexpected "{"');
 		else
-			last = '';
+			builder.push(expression() + ';');
+	}
 
-		var key = '@' + meta.indexer + '@';
-		meta.keywords[key] = text.substring(1).toLowerCase().replace(/[a-z]/i, text => 'tmp.' + text);
-		meta.indexer++;
-		return key + last;
-	});
+	if (conditions.length)
+		error(conditions[conditions.length - 1].line, 'Missing "FI"');
 
-	// Properties & fixed values
-	str = str.replace(/.[a-z0-9_.]+./ig, function(text) {
-
-		if ((/@[0-9]+@|true|false(\))?/).test(text))
-			return text;
-
-		if ((/^[0-9.]+$/i).test(text)) {
-			return text;
-		}
-
-		text = text.toLowerCase().replace(/[a-z]/i, function(text) {
-			return 'model.' + text;
-		});
-
-		return text;
-	});
-
-	if (str)
-		meta.builder.push(str.replace(/(\s)?(=|>|<|\+|-)(\s)?/g, n => n.trim()) + ';');
-
+	return builder.join('\n');
 }
 
 exports.compile = function(str, nocompile, isasync) {
 
-	var meta = {};
-	meta.keywords = {};
-	meta.indexer = 0;
-	meta.builder = [];
+	let meta = {};
+	let compiled = generate(tokenize(str), meta, isasync);
 
-	var lines = str.split('\n');
+	if (meta.iskey)
+		compiled = KEYFN + compiled;
 
-	for (var line of lines)
-		prepareline(line, meta, isasync);
+	if (nocompile)
+		return compiled;
 
-	var compiled = meta.builder.join('\n').replace(/@\d+@/gi, function(text) {
-		return meta.keywords[text];
-	});
-
-	return nocompile ? compiled : new (isasync ? AsyncFunction : Function)('model', 'helpers', 'var tmp={};\n' + compiled);
+	try {
+		return new (isasync ? AsyncFunction : Function)('model', 'helpers', 'var tmp={};\n' + compiled);
+	} catch (e) {
+		throw new Error('Macro: ' + e.message);
+	}
 };
