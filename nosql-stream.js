@@ -31,6 +31,22 @@ function NoSQLStream(filename) {
 	// this.docscount = 0;
 }
 
+// Adds a missing new line to the end of the file (e.g. the file was modified by hand)
+NoSQLStream.newline = function(fd, size, callback) {
+
+	if (!size) {
+		callback(null, false);
+		return;
+	}
+
+	F.Fs.read(fd, Buffer.alloc(1), 0, 1, size - 1, function(err, bytes, buffer) {
+		if (err || !bytes || buffer[0] === 10)
+			callback(err, false);
+		else
+			F.Fs.write(fd, NEWLINEBUFFER, 0, 1, size, err => callback(err, true));
+	});
+};
+
 // Because of performance
 NoSQLStream.prototype.readhelpers = function() {
 
@@ -197,11 +213,7 @@ NoSQLStream.prototype.writehelpers = function() {
 
 	self.cb_writeAddUpdAdd = function(err, size) {
 		if (err) {
-			console.log('ERROR --> TextDBStreamer.writer (add)', err);
-			self.canceled = true;
-			self.bufferstacknew.length = 0;
-			self.bufferstack.length = 0;
-			self.writing = false;
+			self.cb_writeerror('add', err);
 		} else {
 			self.positionappend += size;
 			var item = self.bufferstack.shift();
@@ -214,10 +226,7 @@ NoSQLStream.prototype.writehelpers = function() {
 		self.writing = false;
 
 		if (err) {
-			console.log('ERROR --> TextDBStreamer.writer (upd)', err);
-			self.canceled = true;
-			self.bufferstack.length = 0;
-			self.bufferstacknew.length = 0;
+			self.cb_writeerror('upd', err);
 		} else
 			self.$write();
 	};
@@ -228,8 +237,7 @@ NoSQLStream.prototype.writehelpers = function() {
 		self.positionappend += size;
 
 		if (err) {
-			console.log('ERROR --> TextDBStreamer.writer (add)', err);
-			self.canceled = true;
+			self.cb_writeerror('add', err);
 		} else
 			self.$write();
 	};
@@ -239,13 +247,20 @@ NoSQLStream.prototype.writehelpers = function() {
 		self.writing = false;
 
 		if (err) {
-			console.log('ERROR --> TextDBStreamer.writer (upd)', err);
-			self.canceled = true;
+			self.cb_writeerror('upd', err);
 		} else
 			self.$write();
 	};
 
-	self.cb_flush = () => self.flush();
+	// An error stops all pending operations
+	self.cb_writeerror = function(type, err) {
+		console.log('ERROR --> TextDBStreamer.writer (' + type + ')', err);
+		self.canceled = true;
+		self.bufferstacknew.length = 0;
+		self.bufferstack.length = 0;
+		self.writing = false;
+		self.$write();
+	};
 
 	self.cb_readwritebuffer = function(err, size, chunk) {
 
@@ -356,7 +371,22 @@ NoSQLStream.prototype.openupdate = function() {
 			self.bufferstacknew = [];
 			self.docsbuffer = [];
 			self.writehelpers();
-			self.readupdate();
+
+			// The last document must end with a new line, otherwise a new document would be joined with it
+			NoSQLStream.newline(fd, stats.size, function(err, added) {
+
+				if (err) {
+					self.close();
+					return;
+				}
+
+				if (added) {
+					stats.size++;
+					self.positionappend++;
+				}
+
+				self.readupdate();
+			});
 		});
 	});
 
@@ -510,13 +540,16 @@ NoSQLStream.prototype.$write = function() {
 		self.writing = true;
 		var item = self.bufferstack.shift();
 		F.Fs.write(self.fd, item.data, item.position, 'utf8', self.cb_writeUpd);
+	} else if (self.flushing) {
+		self.flushing = false;
+		self.close();
 	}
 };
 
 NoSQLStream.prototype.flush = function() {
 	var self = this;
 	if (self.writing)
-		setTimeout(self.cb_flush, 100);
+		self.flushing = true; // it continues in "$write()" after the last writing
 	else
 		self.close();
 	return self;

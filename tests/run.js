@@ -63,6 +63,7 @@ tests.push('common/pipeline-paths.js');
 tests.push('common/filestorage-safety.js');
 tests.push('common/filestorage-log.js');
 tests.push('common/jsonschema.js');
+tests.push('common/nosql-writes.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');

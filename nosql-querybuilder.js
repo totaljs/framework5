@@ -7,7 +7,7 @@ const REG_LANGUAGE = /[a-z0-9]+§/gi;
 const REG_ABSOLUTE = /\/|\\/;
 const LOGGER = '-- NoSQL -->';
 const FILTER = { find: 1, read: 1, count: 1, scalar: 1, check: 1, list: 1, update: 1, remove: 1, query: 1 };
-const HINTS = { find: 1, read: 1, count: 1, scalar: 1, check: 1, list: 1 };
+const HINTS = { find: 1, read: 1, count: 1, scalar: 1, check: 1, list: 1, update: 1, remove: 1 };
 const Open = {};
 
 function db_where(where, opt, filter, operator, args) {
@@ -135,19 +135,27 @@ function db_insertupdate(filter, insert) {
 	return { query, params };
 }
 
-// Conditions that the NoSQL reader can check in the line of a document without parsing it (see hintdocs() in nosql.js):
-// "where(name, value)" joined with AND, a field at the top level and a text of letters, digits and "_.:@+-" as the value.
+// Conditions that NoSQL can check in the line of a document without parsing it (see hintis() in nosql.js):
+// "where(name, value)" and "in(name, values)" joined with AND, a field at the top level and a text of letters, digits and "_.:@+-" as the value.
 // JSON.stringify() writes such a text as it is, inside quotes. A field that isn't a text in the line is always parsed.
 const REG_HINTNAME = /^[a-z0-9_$]+$/i;
 const REG_HINTVALUE = /^[a-z0-9_.:@+-]+$/i;
 
+function ishintvalue(value) {
+	return typeof(value) === 'string' && REG_HINTVALUE.test(value);
+}
+
 function makehint(filter) {
 	var hint = null;
 	for (var item of filter) {
-		if (item.type === 'where' && (item.comparer === '==' || item.comparer === '=') && REG_HINTNAME.test(item.name) && typeof(item.value) === 'string' && REG_HINTVALUE.test(item.value)) {
+		if (item.type === 'where' && (item.comparer === '==' || item.comparer === '=') && REG_HINTNAME.test(item.name) && ishintvalue(item.value)) {
 			if (!hint)
 				hint = [];
 			hint.push({ key: item.name + '":', value: item.value });
+		} else if (item.type === 'in' && REG_HINTNAME.test(item.name) && item.value instanceof Array && item.value.every(ishintvalue)) {
+			if (!hint)
+				hint = [];
+			hint.push({ key: item.name + '":', values: new Set(item.value) });
 		}
 	}
 	return hint;
@@ -212,6 +220,7 @@ function makefilter(db, opt, callback) {
 			isread = true;
 			builder.scalar = 'arg.count+=1';
 			builder.scalararg = { count: 0 };
+			builder.countonly = !opt.filter.length;
 			db.find().assign(builder).$callback = callback;
 			break;
 		case 'check':

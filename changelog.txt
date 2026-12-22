@@ -91,6 +91,10 @@
 - fixed JSON schemas: `maxItems` had an opposite condition, zero in `minimum`, `maximum`, `exclusiveMinimum` and `exclusiveMaximum` was ignored, `items` with types by positions ended with an exception
 - fixed `RESTBuilder.convert()`
 - improved performance of JSON schemas
+- improved performance of NoSQL: `update()` and `remove()` skip documents which can't match `where(name, value)`, `id(value)` or `in(name, values)` without parsing (find, count, etc. support `in()` too), `update()` doesn't wait 100 ms
+- improved performance of NoSQL: `count()` without a filter doesn't parse documents
+- fixed NoSQL: `update()` added a space to texts with `":true` (e.g. a stringified JSON)
+- fixed NoSQL: a new document was joined with the last one when the file didn't end with a new line
 
 ========================
 0.0.20

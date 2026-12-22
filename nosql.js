@@ -15,7 +15,7 @@ const JSONBUFFER = 40;
 
 const JSONBOOL = '":true ';
 const NEWLINE = '\n';
-const REG_BOOL = /":true/g; // for updates of boolean types
+const REG_BOOL = /(?<!\\)":true/g; // for updates of boolean types, a quote in a text has a backslash
 const REG_DATE = /^\d{4}-\d{2}-\d{2}T[0-9.:]+Z$/;
 
 // Parses documents divided by a comma, documents are parsed as JSON (they aren't evaluated as a code)
@@ -68,8 +68,57 @@ function hintvalue(line, key) {
 	return end === -1 ? true : line.substring(beg + 1, end);
 }
 
+// Can the line match at least one query? Each field is looked up once per line, whatever the number of queries.
+function hintis(line, hints, values) {
+
+	// "\u0041" is "A" in JSON: a line with such escapes is always parsed
+	if (line.includes('\\u'))
+		return true;
+
+	for (var key of hints.keys)
+		values[key] = hintvalue(line, key);
+
+	for (var conds of hints.builders) {
+		var all = true;
+		for (var cond of conds) {
+			var value = values[cond.key];
+			if (value !== true && (cond.values ? !cond.values.has(value) : value !== cond.value)) {
+				all = false;
+				break;
+			}
+		}
+		if (all)
+			return true;
+	}
+
+	return false;
+}
+
+function countlines(lines, filters) {
+	var count = 0;
+	for (var line of lines) {
+		if (line)
+			count++;
+	}
+	filters.total += count;
+	for (var builder of filters.builders) {
+		builder.scanned += count;
+		builder.count += count;
+		builder.counter += count;
+		builder.scalararg.count += count;
+	}
+}
+
+// Skipped documents are only counted
+function hintskip(filters, count) {
+	filters.total += count;
+	for (var builder of filters.builders) {
+		if (!builder.canceled)
+			builder.scanned += count;
+	}
+}
+
 // Joins the lines that can match at least one query, the other lines are only counted (they are scanned, not parsed).
-// Each field is looked up once per line, whatever the number of queries in the reading.
 function hintdocs(lines, hints, filters) {
 
 	var docs = '';
@@ -77,42 +126,40 @@ function hintdocs(lines, hints, filters) {
 	var values = {};
 
 	for (var line of lines) {
-
-		// "\u0041" is "A" in JSON: a line with such escapes is always parsed
-		var is = line.includes('\\u');
-
-		if (!is) {
-
-			for (var key of hints.keys)
-				values[key] = hintvalue(line, key);
-
-			for (var i = 0; !is && i < hints.builders.length; i++) {
-				var all = true;
-				for (var cond of hints.builders[i]) {
-					var value = values[cond.key];
-					if (value !== true && value !== cond.value) {
-						all = false;
-						break;
-					}
-				}
-				is = all;
-			}
-		}
-
-		if (is)
+		if (hintis(line, hints, values))
 			docs += (docs ? ',' : '') + line;
 		else
 			skipped++;
 	}
 
-	if (skipped) {
-		filters.total += skipped;
-		for (var builder of filters.builders) {
-			if (!builder.canceled)
-				builder.scanned += skipped;
+	skipped && hintskip(filters, skipped);
+	return docs;
+}
+
+// The same for updating and removing: "fs.docsbuffer" contains positions of documents, so it must match parsed documents
+function hintbuffer(fs, hints, filters) {
+
+	var docs = '';
+	var buffer = [];
+	var values = {};
+
+	// All queries are done
+	if (filters.canceled === filters.builders.length) {
+		filters.total = 0;
+		fs.docsbuffer = buffer;
+		return docs;
+	}
+
+	for (var rec of fs.docsbuffer) {
+		if (hintis(rec.doc, hints, values)) {
+			docs += (docs ? ',' : '') + rec.doc;
+			buffer.push(rec);
 		}
 	}
 
+	var skipped = fs.docsbuffer.length - buffer.length;
+	skipped && hintskip(filters, skipped);
+	fs.docsbuffer = buffer;
 	return docs;
 }
 
@@ -368,7 +415,11 @@ NoSQL.prototype.$append = function() {
 
 	self.$writing = true;
 
-	self.pending_append.splice(0).limit(JSONBUFFER, function(items, next) {
+	var items = self.pending_append.splice(0);
+
+	// The last document must end with a new line, otherwise a new document would be joined with it.
+	// It's checked before the first inserting only, NoSQL always writes the new line.
+	checknewline(self, () => items.limit(JSONBUFFER, function(items, next) {
 
 		var json = '';
 		var now = Date.now();
@@ -400,8 +451,31 @@ NoSQL.prototype.$append = function() {
 			next();
 		});
 
-	}, () => setImmediate(next_append, self));
+	}, () => setImmediate(next_append, self)));
 };
+
+function checknewline(self, callback) {
+
+	if (self.$newline) {
+		callback();
+		return;
+	}
+
+	self.$newline = true;
+
+	F.Fs.open(self.filename, 'r+', function(err, fd) {
+
+		// The file doesn't exist
+		if (err) {
+			callback();
+			return;
+		}
+
+		F.Fs.fstat(fd, function(err, stats) {
+			NoSQLStream.newline(fd, err ? 0 : stats.size, () => F.Fs.close(fd, callback));
+		});
+	});
+}
 
 function next_append(self) {
 	self.$writing = false;
@@ -436,6 +510,11 @@ NoSQL.prototype.$update = function() {
 
 	if (self.buffercount)
 		fs.buffercount = self.buffercount;
+
+	// Documents that can't match any query are skipped without parsing
+	var hints = readhints(filters);
+	if (hints)
+		fs.array = true;
 
 	var update = function(docs, doc, dindex, f) {
 		try {
@@ -479,7 +558,7 @@ NoSQL.prototype.$update = function() {
 
 	fs.ondocuments = function() {
 		try {
-			var docs = parsedocs(fs.docs);
+			var docs = parsedocs(hints ? hintbuffer(fs, hints, filters) : fs.docs);
 			filters.compare2(docs, update, updateflush);
 		} catch (e) {
 			F.error('TextDB("' + self.filename + '").update()', e);
@@ -538,12 +617,21 @@ NoSQL.prototype.$reader = function(items, reader) {
 
 	// Lines that can't match any query are skipped without parsing
 	var hints = memory || reader ? null : readhints(filters);
-	if (hints)
+
+	// "count()" without a filter needs only a count of lines
+	var countonly = !memory && !reader && filters.builders.every(builder => builder.countonly);
+
+	if (hints || countonly)
 		fs.array = true;
 
 	fs.ondocuments = function() {
 
 		try {
+
+			if (countonly) {
+				countlines(fs.docs, filters);
+				return;
+			}
 
 			var docs = parsedocs(hints ? hintdocs(fs.docs, hints, filters) : fs.docs);
 
@@ -705,6 +793,11 @@ NoSQL.prototype.$remove = function() {
 	if (self.buffercount)
 		fs.buffercount = self.buffercount;
 
+	// Documents that can't match any query are skipped without parsing
+	var hints = readhints(filters);
+	if (hints)
+		fs.array = true;
+
 	var remove = function(docs, d, dindex, f) {
 		filters.total--;
 		f.backuprule && f.backuprule(fs.docsbuffer[dindex].doc);
@@ -720,7 +813,7 @@ NoSQL.prototype.$remove = function() {
 
 	fs.ondocuments = function() {
 		try {
-			var docs = parsedocs(fs.docs);
+			var docs = parsedocs(hints ? hintbuffer(fs, hints, filters) : fs.docs);
 			filters.compare2(docs, remove, removeflush);
 		} catch (e) {
 			F.error('TextDB("' + self.filename + '").read()', e);
