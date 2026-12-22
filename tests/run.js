@@ -67,6 +67,7 @@ tests.push('common/nosql-writes.js');
 tests.push('common/querybuilder-input.js');
 tests.push('common/routing-lookup.js');
 tests.push('common/controller-responses.js');
+tests.push('common/builders-fixes.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');

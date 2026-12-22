@@ -106,6 +106,11 @@
 - improved performance of `$.invalid()` (it doesn't wait 1 ms) and of error pages (they are rendered only once)
 - fixed missing `Vary: Accept-Encoding` in compressible responses, `$.json()` doesn't rewrite `Vary: Origin` from CORS
 - fixed `HttpFile.copy()` without a callback and its error handling, `HttpFile.move()` keeps the original file when the copying fails
+- improved performance of `$.invalid()` in actions and in the authorization (it doesn't wait 1 ms, so all unlogged requests are faster)
+- fixed API routing: a schema name such as `constructor` or `__proto__` threw an exception and the request stayed without a response
+- fixed built-in authorization: parallel requests received while the session was being read didn't check the user agent (`strict`) and they didn't have `$.sessionid` and `$.session`, `onsession` was not called __important__
+- fixed `ErrorBuilder.dictionary`: texts in the form `@(text)` are translated
+- fixed `$.publish()`: only fields declared in the schema are sent
 
 ========================
 0.0.20

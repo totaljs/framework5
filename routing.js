@@ -251,7 +251,7 @@ function Route(url, action, size) {
 			t.parent = parent;
 		} else {
 			if (!t.api)
-				t.api = {};
+				t.api = Object.create(null); // names of endpoints are from requests, e.g. "constructor"
 			t.api[arr[0]] = apiroute;
 		}
 

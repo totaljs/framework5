@@ -180,14 +180,15 @@ Options.prototype.progress = function(a, b, c, d) {
 Options.prototype.publish = function(value) {
 	var self = this;
 	var name = self.id;
-	if (F.TTMS.cache.socket && F.TTMS.cache.pcache[name]) {
+	var schema = F.TTMS.cache.pcache[name];
 
+	if (F.TTMS.cache.socket && schema) {
+
+		// Only declared fields are sent
 		var tmp = {};
-		if (tmp) {
-			for (var key in value) {
-				if (!self.$publish || self.$publish[key])
-					tmp[key] = value[key];
-			}
+		for (var key in value) {
+			if (!schema.properties || schema.properties[key])
+				tmp[key] = value[key];
 		}
 
 		F.stats.performance.publish++;
@@ -312,7 +313,7 @@ Options.prototype.throw = function(err) {
 Options.prototype.invalid = function(err, path, index) {
 	let self = this;
 	self.error.push(err, path, index);
-	setTimeout($errorhandling, 1, self);
+	setImmediate($errorhandling, self);
 	return self.error;
 };
 
@@ -320,7 +321,7 @@ Options.prototype.invalidsafe = function(msg, err) {
 	let self = this;
 	self.error.push(msg);
 	err && self.throw(err);
-	setTimeout($errorhandling, 1, self);
+	setImmediate($errorhandling, self);
 	return self.error;
 };
 
@@ -478,7 +479,7 @@ ErrorBuilder.prototype.output = function(language = 'default') {
 			if (self.dictionary) {
 				let tmp = self.dictionary[key];
 				if (tmp) {
-					err = tmp[0] === '@(' ? F.translate(language, tmp) : tmp;
+					err = tmp[0] === '@' && tmp[1] === '(' ? F.translate(language, tmp) : tmp;
 					is = true;
 				}
 			}
@@ -1352,17 +1353,8 @@ exports.newaction = function(name, obj) {
 
 		let tmsschema = obj.publish == true ? (obj.input || obj.output) : obj.publish;
 
-		if (typeof(tmsschema) === 'string') {
-			if (tmsschema[0] === '+')
-				tmsschema = (obj.input || obj.output) + ',' + tmsschema.substring(1);
-
-			let keys = tmsschema.split(',');
-			obj.$publish = [];
-			for (let key of keys) {
-				let index = key.indexOf(':');
-				obj.$publish.push(index === -1 ? key : key.substring(0, index));
-			}
-		}
+		if (typeof(tmsschema) === 'string' && tmsschema[0] === '+')
+			tmsschema = (obj.input || obj.output) + ',' + tmsschema.substring(1);
 
 		F.TTMS.newpublish(name, tmsschema);
 	}
@@ -1943,10 +1935,34 @@ exports.builtinauth = function(opt) {
 	if (!opt.expire)
 		opt.expire = '5 minutes';
 
-	var callpending = function(pending, data) {
+	// Authorizes the request with the existing session
+	var authsession = function($, session) {
+
+		var ctrl = $.controller;
+		var localize = opt.locale || opt.localize;
+
+		if (opt.strict && session.ua !== ctrl.ua) {
+			if (localize)
+				ctrl.language = localize(null, ctrl);
+			$.invalid();
+			return;
+		}
+
+		ctrl.session = session;
+		ctrl.sessionid = session.sessionid;
+
+		if (!opt.onsession || !opt.onsession(session, $)) {
+			if (localize)
+				ctrl.language = localize(session.data, ctrl);
+			$.success(session.data);
+		}
+	};
+
+	// Requests received while the session was being read
+	var callpending = function(pending, session) {
 		for (var i = 0; i < pending.length; i++) {
-			if (data)
-				pending[i].success(data);
+			if (session)
+				authsession(pending[i], session);
 			else
 				pending[i].invalid();
 		}
@@ -1983,22 +1999,7 @@ exports.builtinauth = function(opt) {
 			if (id) {
 				var session = opt.sessions[id[0]];
 				if (session && session.data) {
-					if (!opt.strict || session.ua === $.controller.ua) {
-						$.controller.session = session;
-						$.controller.sessionid = session.sessionid;
-						if (!opt.onsession || !opt.onsession(session, $)) {
-							if (localize)
-								$.controller.language = localize(session.data, $.controller);
-							$.success(session.data);
-						}
-					} else {
-
-						if (localize)
-							$.controller.language = localize(null, $.controller);
-
-						$.invalid();
-						sessionid = null;
-					}
+					authsession($, session);
 					return;
 				}
 			}
@@ -2045,11 +2046,14 @@ exports.builtinauth = function(opt) {
 				if (localize)
 					$.controller.language = localize(data, $.controller);
 
-				if (!opt.onsession || !opt.onsession($.controller.session, $, true))
+				// The callback can release the controller
+				var session = $.controller.session;
+
+				if (!opt.onsession || !opt.onsession(session, $, true))
 					$.success(data);
 
 				if (pending.length)
-					setImmediate(callpending, pending, data);
+					setImmediate(callpending, pending, session);
 
 			} else {
 
