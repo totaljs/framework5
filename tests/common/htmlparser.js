@@ -691,9 +691,8 @@ ON('ready', function () {
 	
 		arr.push(function (resume) {
 			value = xml.find('wsdl:types > xsd:schema > xsd:complexType[name="PayloadType"]');
-			correct = ''; 
 			response = value.toString();
-			Test.print('Check existence of complexType PayloadType', response === correct ? null : 'ComplexType not found');
+			Test.print('Check existence of complexType PayloadType', value.length === 1 && response.indexOf('ns1:base64Binary') !== -1 ? null : 'ComplexType not found');
 			resume();
 		});
 	

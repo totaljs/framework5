@@ -180,6 +180,11 @@
 - fixed `Mail`: divided answers of the SMTP server, modern ciphers in TLS, sending without a configuration
 - fixed `Mail`: a new line in addresses, headers and names of attachments could add recipients or headers
 - fixed attachments in `Mail`: missing names, encoding of names, missing files and sending of the same message again
+- improved performance of `HTMLParser`, documents are parsed in a single pass (nested elements could freeze the process)
+- fixed `HTMLParser`: lost content behind unpaired tags (`<br>`, `<img>`, `<input>`, etc.), stray end tags and unclosed tags
+- fixed `HTMLParser`: attributes in single quotes or without quotes, the `>` character in attributes and the content of `<script>` and `<style>`
+- fixed `HTMLParser.find()`: multiple classes and attributes in the selector, multiple spaces and duplicate results
+- fixed `HTMLParser` methods: `closest()`, `append()`, `prepend()`, `css()`, `attr()` and quotes in attributes in `toString()`
 
 ========================
 0.0.20

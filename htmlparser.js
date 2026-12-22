@@ -4,6 +4,11 @@
 
 'use strict';
 
+const REG_SPACE = /\s+/;
+const REG_STYLE = /(?:[^;("']|\([^)]*\)|"[^"]*"|'[^']*'|[("'])+/g;
+const REG_QUOT = /&quot;/g;
+const REG_QUOTES = /"/g;
+
 const BLOCK = { DIV: 1, P: 1, H1: 1, H2: 1, H3: 1, H4: 1, H5: 1, H6: 1, UL: 1, OL: 1, TABLE: 1, SECTION: 1, HEADER: 1, FOOTER: 1 };
 
 function HTMLElement() {
@@ -22,72 +27,93 @@ HTMLElement.prototype = {
 	}
 };
 
-function parseRule(selector, output) {
+const REG_SELECTOR = /\[\s*([^\]=\s]+)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\s*\]|([#.])([^\s>,#.[]+)|([^\s>,#.[]+)|(\s*[>,]\s*|\s+)/y;
 
-	let rule = {};
+// Parses the selector to rules divided by the comma, each rule is a list of steps:
+// div > div[name="Peter Sirka"], .class1.class2, xsd:, *:element
+function parseSelector(selector) {
 
-	rule.attrs = [];
-	rule.output = output || [];
+	let rules = [];
+	let rule = [];
+	let step = null;
+	let child = false;
 
-	// > div
-	// div div[name="Peter Sirka"]
-	// div > div[name="Peter Sirka"]
-
-	let cache = [];
-
-	selector = selector.replace(/\[.*?\]/gi, text => '[' + (cache.push(text) - 1) + ']').replace(/(\s)?>(\s)?/, '>').replace(/\s{2}/g, '').trim();
-
-	rule.notravelse = selector[0] === '>';
-
-	if (rule.notravelse)
-		selector = selector.substring(1);
-
-	let m = selector.match(/>|\s/);
-	if (m) {
-		let nested = selector.substring(m.index).trim().replace(/\[\d+\]/g, text => cache[+text.substring(1, text.length - 1)]);
-		rule.nested = parseRule(nested, rule.output);
-		selector = selector.substring(0, m.index).trim();
-	}
-
-	selector = selector.replace(/\[\d+\]/, text => cache[+text.substring(1, text.length - 1)]);
-
-	// attribute search
-	let match = selector.match(/\[.*?\]/i);
-	if (match) {
-		for (let m of match) {
-			let index = m.indexOf('=');
-			if (index === -1)
-				rule.attrs.push({ id: m.substring(1, m.length - 1).trim(), value: '' });
-			else
-				rule.attrs.push({ id: m.substring(1, index).trim(), value: m.substring(index + 2, m.length - 2).trim() });
+	let getstep = function() {
+		if (!step) {
+			step = { tagName: '', prefix: '', attrs: [], child: child };
+			child = false;
+			rule.push(step);
 		}
-		selector = selector.replace(match, '');
-	}
-
-	// #id or .class
-	match = selector.match(/[#|.][a-z-_0-9]+/i);
-	if (match) {
-		for (let m of match) {
-			let val = m.substring(1);
-			rule.attrs.push({ id: m[0] === '#' ? 'id' : 'class', value: val });
-		}
-		selector = selector.replace(match, '');
-	}
+		return step;
+	};
 
 	selector = selector.trim();
+	REG_SELECTOR.lastIndex = 0;
 
-	if (selector[selector.length - 1] === ':') {
-		rule.prefix = selector.toUpperCase();
-		rule.tagName = '';
-	} else {
-		if (selector.substring(0, 2) === '*:') {
-			rule.prefix = '*';
-			selector = selector.substring(2);
+	while (REG_SELECTOR.lastIndex < selector.length) {
+
+		let m = REG_SELECTOR.exec(selector);
+
+		// Invalid selector
+		if (!m)
+			return [];
+
+		if (m[1]) {
+			getstep().attrs.push({ id: m[1], value: (m[2] || m[3] || m[4] || '').trim() });
+		} else if (m[5]) {
+			getstep().attrs.push({ id: m[5] === '#' ? 'id' : 'class', value: m[6] });
+		} else if (m[7]) {
+			let name = m[7].toUpperCase();
+			getstep();
+			if (name.substring(0, 2) === '*:') {
+				step.prefix = '*';
+				step.tagName = name.substring(2);
+			} else if (name[name.length - 1] === ':')
+				step.prefix = name;
+			else if (name !== '*')
+				step.tagName = name;
+		} else {
+			step = null;
+			let type = m[8].trim();
+			if (type === '>')
+				child = true;
+			else if (type === ',') {
+				rule.length && rules.push(rule);
+				rule = [];
+				child = false;
+			}
 		}
-		rule.tagName = selector[0] === '*' ? '' : selector.toUpperCase();
 	}
 
-	return rule;
+	rule.length && rules.push(rule);
+	return rules;
+}
+
+// Compares the element with the rule from the last step to the first one, "path" contains all parents and the element
+function compareRule(rule, path, index, length) {
+
+	let step = rule[index];
+
+	if (!compare(step, path[length - 1]))
+		return false;
+
+	if (!index)
+		return !step.child || length === 1;
+
+	if (step.child)
+		return length > 1 && compareRule(rule, path, index - 1, length - 1);
+
+	for (let i = length - 1; i > 0; i--) {
+		if (compareRule(rule, path, index - 1, i))
+			return true;
+	}
+
+	return false;
+}
+
+function istext(node) {
+	// SVG contains the element <text> too
+	return node.tagName === 'TEXT' && !node.raw;
 }
 
 HTMLElement.prototype.browse = function(fn, reverse) {
@@ -147,8 +173,8 @@ function extendarr(output) {
 		let arr = [];
 		for (let item of this) {
 			let result = item.find(selector);
-			if (result.length)
-				arr.push.apply(arr, result);
+			for (let node of result)
+				arr.push(node);
 		}
 		extendarr(arr);
 		return arr;
@@ -192,7 +218,7 @@ function compare(rule, node) {
 				case 'class':
 					let tmp = node.attrs[attr.id];
 					if (tmp) {
-						tmp = tmp.split(' ');
+						tmp = tmp.split(REG_SPACE);
 						if (attr.value && !tmp.includes(attr.value))
 							return false;
 					} else
@@ -213,57 +239,55 @@ function compare(rule, node) {
 	return true;
 }
 
-function browserule(rule, children, reverse) {
-
-	for (let node of children) {
-
-		if (!node.tagName)
-			continue;
-
-		let children = reverse ? [node.parentNode] : node.children;
-
-		if (!compare(rule, node)) {
-			if (!rule.notravelse)
-				browserule(rule, children);
-			continue;
-		}
-
-		// types complexType attribute
-		// types > complexType attribute
-		// types complexType > attribute
-
-		if (rule.nested) {
-			browserule(rule.nested, children);
-		} else {
-
-			rule.output.push(node);
-
-			if (!rule.notravelse)
-				browserule(rule, children);
-		}
-	}
-}
-
 HTMLElement.prototype.find = function(selector, reverse) {
 
 	let self = this;
-	let selectors = selector.split(',');
-	let rules = [];
-	let output = [];
-
-	for (let sel of selectors)
-		rules.push(parseRule(sel.trim()));
-
-	if (reverse && !self.parentNode)
-		return output;
+	let output = extendarr([]);
+	let rules = parseSelector(selector);
+	let used = rules.length > 1 ? new Set() : null;
 
 	for (let rule of rules) {
-		browserule(rule, reverse ? [self.parentNode] : self.children, reverse);
-		if (rule.output.length)
-			output.push.apply(output, rule.output);
+
+		let path = [];
+		let check = function(node, length) {
+			if (compareRule(rule, path, rule.length - 1, length)) {
+				if (used) {
+					if (used.has(node))
+						return;
+					used.add(node);
+				}
+				output.push(node);
+			}
+		};
+
+		if (reverse) {
+
+			// All parents, the closest one is first
+			let node = self.parentNode;
+			while (node && node.tagName) {
+				path.unshift(node);
+				node = node.parentNode;
+			}
+
+			for (let i = path.length; i > 0; i--)
+				check(path[i - 1], i);
+
+			continue;
+		}
+
+		let browse = function(children, level) {
+			for (let node of children) {
+				if (node.tagName) {
+					path[level] = node;
+					check(node, level + 1);
+					node.children.length && browse(node.children, level + 1);
+				}
+			}
+		};
+
+		browse(self.children, 0);
 	}
 
-	extendarr(output);
 	return output;
 };
 
@@ -282,28 +306,31 @@ HTMLElement.prototype.attrd = function(name, value) {
 HTMLElement.prototype.parsecache = function() {
 
 	let self = this;
-	if (self.cache)
+	let cache = self.cache;
+
+	// Attributes could be changed
+	if (cache && cache.attrclass === self.attrs.class && cache.attrstyle === self.attrs.style)
 		return self;
 
-	self.cache = {};
-	self.cache.css = {};
-	self.cache.cls = {};
+	self.cache = cache = {};
+	cache.css = Object.create(null);
+	cache.cls = Object.create(null);
+	cache.attrclass = self.attrs.class;
+	cache.attrstyle = self.attrs.style;
 
 	let tmp = self.attrs.class;
-	let arr;
-
 	if (tmp) {
-		arr = tmp.split(' ');
-		for (let c of arr)
-			self.cache.cls[c] = 1;
+		for (let c of tmp.split(REG_SPACE))
+			cache.cls[c] = 1;
 	}
 
 	tmp = self.attrs.style;
 	if (tmp) {
-		arr = tmp.split(';');
-		for (let c of arr) {
-			let a = c.split(':');
-			self.cache.css[a[0]] = a[1];
+		// Values can contain semicolons and colons, e.g. url(data:image/png;base64,...)
+		for (let c of (tmp.replace(REG_QUOT, '"').match(REG_STYLE) || [])) {
+			let index = c.indexOf(':');
+			if (index !== -1)
+				cache.css[c.substring(0, index).trim()] = c.substring(index + 1).trim();
 		}
 	}
 
@@ -311,19 +338,26 @@ HTMLElement.prototype.parsecache = function() {
 };
 
 HTMLElement.prototype.stringifycache = function() {
+
 	let self = this;
-	self.attrs.class = Object.keys(self.cache.cls).join(' ');
+	let cache = self.cache;
+	let tmp = Object.keys(cache.cls);
 
-	let tmp = [];
+	if (tmp.length || self.attrs.class != null)
+		self.attrs.class = tmp.join(' ');
 
-	for (let key in self.cache.css)
-		self.cache.css[key] && tmp.push(key + ':' + self.cache.css[key]);
+	tmp = [];
+
+	for (let key in cache.css)
+		cache.css[key] && tmp.push(key + ':' + cache.css[key]);
 
 	if (tmp.length)
 		self.attrs.style = tmp.join(';');
 	else if (self.attrs.style != null)
 		delete self.attrs.style;
 
+	cache.attrclass = self.attrs.class;
+	cache.attrstyle = self.attrs.style;
 	return self;
 };
 
@@ -334,7 +368,7 @@ HTMLElement.prototype.attr = function(name, value) {
 	if (value === undefined)
 		return self.attrs[name];
 
-	if (value == null || value == '')
+	if (value == null || value === '' || value === false)
 		delete self.attrs[name];
 	else
 		self.attrs[name] = value + '';
@@ -424,8 +458,10 @@ HTMLElement.prototype.append = function(str) {
 	let self = this;
 	let dom = parseHTML(str, null, null, self.xml);
 
-	for (let item of dom.children)
+	for (let item of dom.children) {
+		item.parentNode = self;
 		self.children.push(item);
+	}
 
 	return dom.children.length === 1 ? dom.children[0] : dom.children;
 };
@@ -435,8 +471,11 @@ HTMLElement.prototype.prepend = function(str) {
 	let self = this;
 	let dom = parseHTML(str, null, null, self.xml);
 
-	for (let item of dom.children)
+	// The order of elements is reversed
+	for (let item of dom.children) {
+		item.parentNode = self;
 		self.children.unshift(item);
+	}
 
 	return dom;
 };
@@ -446,17 +485,13 @@ HTMLElement.prototype.text = function(formatted) {
 	let builder = [];
 	let browse = function(children, newline) {
 		for (let item of children) {
-			switch (item.tagName) {
-				case 'TEXT':
-					if (builder.length)
-						builder.push(newline ? '\n' : '');
-					if (item.textContent)
-						builder.push(item.textContent.decode());
-					break;
-				default:
-					browse(item.children, self.xml ? true : BLOCK[item.tagName]);
-					break;
-			}
+			if (istext(item)) {
+				if (builder.length)
+					builder.push(newline ? '\n' : '');
+				if (item.textContent)
+					builder.push(item.textContent.decode());
+			} else
+				browse(item.children, self.xml ? true : BLOCK[item.tagName]);
 		}
 	};
 	browse(self.children, 0);
@@ -473,34 +508,31 @@ HTMLElement.prototype.toString = function(formatted, outer) {
 		for (let item of children) {
 
 			let indent = formatted && level ? ''.padLeft(level, '\t') : '';
-			let tag = item.tagName.toLowerCase();
-			let attrs = [];
+
+			if (istext(item)) {
+				if (item.textContent)
+					builder.push((item.cdata ? '<![CDATA[' : '') + indent + item.textContent + (item.cdata ? ']]>' : ''));
+				continue;
+			}
+
+			let tag = item.raw;
+			let attrs = '';
 
 			for (let key in item.attrs) {
 				let val = item.attrs[key];
 				if (!val && (key === 'class' || key.substring(0, 5) === 'data-' || key === 'id'))
 					continue;
-				attrs.push(key + (val ? ('="' + (val || '') + '"') : ''));
+				attrs += ' ' + key + (val ? ('="' + (val.indexOf('"') === -1 ? val : val.replace(REG_QUOTES, '&quot;')) + '"') : '');
 			}
 
-			switch (item.tagName) {
-				case 'TEXT':
-					if (item.textContent)
-						builder.push((item.cdata ? '<![CDATA[' : '') + indent + item.textContent + (item.cdata ? ']]>' : ''));
-					break;
-				default:
-					tag = item.raw;
-					if (item.unpair) {
-						builder.push(indent + '<' + tag + (attrs.length ? (' ' + attrs.join(' ')) : '') + ' />');
-					} else {
-						builder.push(indent + '<' + tag + (attrs.length ? (' ' + attrs.join(' ')) : '') + '>' + (item.children.length ? '' : ('</' + tag + '>')));
-						if (item.children.length) {
-							browse(item.children, level + 1);
-							builder.push(indent + '</' + tag + '>');
-						}
-					}
-					break;
-			}
+			if (item.unpair) {
+				builder.push(indent + '<' + tag + attrs + ' />');
+			} else if (item.children.length) {
+				builder.push(indent + '<' + tag + attrs + '>');
+				browse(item.children, level + 1);
+				builder.push(indent + '</' + tag + '>');
+			} else
+				builder.push(indent + '<' + tag + attrs + '></' + tag + '>');
 		}
 	};
 
@@ -513,265 +545,221 @@ HTMLElement.prototype.html = function(formatted = false) {
 	return this.toString(formatted, false);
 };
 
-function removeComments(html) {
-	let tagBeg = '<!--';
-	let tagEnd = '-->';
-	let beg = html.indexOf(tagBeg);
-	let end = 0;
-	while (beg !== -1) {
-		end = html.indexOf(tagEnd, beg + 4);
+// Elements without a content
+const VOID = { AREA: 1, BASE: 1, BR: 1, COL: 1, EMBED: 1, HR: 1, IMG: 1, INPUT: 1, LINK: 1, META: 1, PARAM: 1, SOURCE: 1, TRACK: 1, WBR: 1 };
 
-		if (end === -1)
-			break;
+// Elements with a raw text
+const RAW = { SCRIPT: /<\/script[\s/>]/gi, STYLE: /<\/style[\s/>]/gi, TEXTAREA: /<\/textarea[\s/>]/gi };
 
-		let comment = html.substring(beg, end + 3);
-		html = html.replaceAll(comment, '');
-		beg = html.indexOf(tagBeg, beg);
-	}
+// The start tag closes the previous one: <li>1<li>2
+const AUTOCLOSE = { LI: { LI: 1 }, P: { P: 1 }, OPTION: { OPTION: 1 }, DT: { DT: 1, DD: 1 }, DD: { DT: 1, DD: 1 }, TR: { TR: 1, TD: 1, TH: 1 }, TD: { TD: 1, TH: 1 }, TH: { TD: 1, TH: 1 }};
 
-	return html;
-}
+const REG_TAGNAME = /[^\s/>]+/y;
+const REG_ATTR = /[\s/=]*([^\s/>=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*)))?/y;
+const REG_TAGEND = /[\s/]*>/y;
+const REG_INVALIDATTR = /["'<]/;
 
+// The parser reads the content only once
 function parseHTML(html, trim, onerror, isxml) {
 
-	let makeText = function(parent, str) {
-		let obj = new HTMLElement();
-		obj.xml = isxml;
-		obj.tagName = 'TEXT';
-		obj.children = [];
-		obj.attrs = {};
-		obj.textContent = str;
-		obj.parentNode = parent;
-		return obj;
-	};
-
-	let parseAttrs = function(str) {
-		let attrs = str.match(/[a-z-0-9A-Z\:_-]+(=("|').*?("|'))?/g);
-		let obj = {};
-		if (attrs) {
-			for (let m of attrs) {
-				m = m.trim();
-				let index = m.indexOf('=');
-				let key, val;
-				key = (index === -1 ? m : m.substring(0, index)).trim();
-				val = index === -1 ? '' : m.substring(m.indexOf('"', index) + 1, m.lastIndexOf('"')).trim();
-				obj[key] = val;
-			}
-		}
-		return obj;
-	};
-
-	let parseElements = function(str, parent) {
-
-		let counter = 0;
-		let count = 0;
-		let beg = str.indexOf('<');
-		let end = -1;
-		let tmp;
-		let cdata = false;
-
-		if (beg !== -1) {
-			if (str.substring(beg, beg + 5) === '<![CD') {
-				// CDATA
-				cdata = true;
-				end = str.indexOf(']]>', beg + 6)
-			} else
-				end = str.indexOf('>', beg + 1);
-		}
-
-		if (beg === -1 || end === -1) {
-			if (parent) {
-				tmp = str;
-				if (trim)
-					tmp = tmp.trim();
-				tmp && parent.children.push(makeText(parent, tmp));
-			}
-			return '';
-		}
-
-		if (beg > 0) {
-			tmp = str.substring(0, beg);
-			if (trim)
-				tmp = tmp.trim();
-
-			if (tmp)
-				parent.children.push(makeText(parent, tmp));
-		}
-
-		let node = str.substring(beg + (cdata ? 9 : 1), end);
-		let dom = new HTMLElement();
-
-		dom.xml = isxml;
-
-		// Doctype or xml?
-		if (!cdata && (node[0] === '!' || node[0] === '?'))
-			return str.substring(end + 1);
-
-		if (!cdata && node[node.length - 1] === '/') {
-			node = node.substring(0, node.length - 1);
-			dom.unpair = true;
-		}
-
-		if (cdata) {
-			let txt = makeText(dom, node);
-			txt.cdata = true;
-			parent.children.push(txt);
-			return str.substring(end + 3);
-		}
-
-		let tag = node;
-		let index = -1;
-
-		for (let i = 0; i < tag.length; i++) {
-			let c = tag[i];
-			if (c === '\n' || c === ' ' || c === '/' || c === '>') {
-				index = i;
-				break;
-			}
-		}
-
-		if (index > 0) {
-			tag = tag.substring(0, index);
-			node = node.substring(index + 1);
-		} else
-			node = '';
-
-		if (tag.indexOf('/') !== -1) {
-			onerror && onerror(tag);
-			return;
-		}
-
-		dom.tagName = tag.toUpperCase();
-		index = dom.tagName.indexOf(':');
-
-		if (index !== -1)
-			dom.prefix = dom.tagName.substring(0, index + 1);
-
-		dom.children = [];
-		dom.attrs = node ? parseAttrs(node) : {};
-		dom.raw = tag;
-		dom.parentNode = parent;
-
-		parent.children.push(dom);
-		str = str.substring(end + 1);
-
-		// Unpair tags
-		if (isxml) {
-			if (dom.unpair)
-				return str;
-		} else {
-			switch (dom.tagName) {
-				case 'SOURCE':
-				case 'AREA':
-				case 'COL':
-				case 'EMBED':
-				case 'TRACK':
-					dom.unpair = true;
-					return str;
-			}
-		}
-
-		let pos = -1;
-		let tagBeg = '<' + dom.raw;
-		let tagEnd = '</' + dom.raw + '>';
-		let unpair = false;
-
-		// Tries to parse the content of the "dom.raw" element
-		while (true) {
-
-			if (counter++ > 10000)
-				break;
-
-			if (unpair)
-				unpair = false;
-			else
-				end = str.indexOf(tagEnd, pos);
-
-			// Tries to find the same tag
-			beg = str.indexOf(tagBeg, pos);
-
-			if (beg !== -1) {
-
-				let nextcharpos = beg + tagBeg.length;
-				let nextchar = str.charAt(nextcharpos);
-
-				if (!(nextchar === ' ' || nextchar === '/' || nextchar === '>')) {
-					pos = nextcharpos + 1;
-					beg = -1;
-				} else {
-
-					// another one with the same type
-					// check unpair
-
-					let posend = str.indexOf('>', beg + tagBeg.length);
-					if (posend === -1) {
-						// tag is not closed
-						return '';
-					}
-
-					if (str[posend - 1] === '/') {
-						// unpair
-						pos = posend + 1;
-						unpair = true;
-						continue;
-					}
-				}
-			}
-
-			// Fallback for the non-exists end tag
-			if (end === -1) {
-				end = str.length;
-				pos = end;
-				break;
-			}
-
-			if (beg !== -1 && beg < end) {
-				count++;
-				pos = str.indexOf('>', beg);
-			}
-
-			if (beg === -1 || end < beg) {
-				pos = end + tagEnd.length;
-				if (count) {
-					count--;
-					continue;
-				}
-				break;
-			}
-
-		}
-
-		let inner = str.substring(0, pos - tagEnd.length);
-		if (inner.indexOf('<') === -1 || (!isxml && (/\<(script|style|template)/).test(tag))) {
-			if (trim)
-				inner = inner.trim();
-			if (inner)
-				dom.children.push(makeText(dom, inner));
-		} else {
-			while (inner)
-				inner = parseElements(inner, dom);
-		}
-
-		str = str.substring(end + tagEnd.length, str.length);
-
-		if (str && str.indexOf('<') === -1) {
-			if (trim)
-				str = str.trim();
-			// Commented because it inserts the same textContent twice
-			// str && parent.children.push(makeText(parent, str));
-		}
-
-		return str;
-	};
-
-	html = removeComments(html);
+	html = html + '';
 
 	let dom = new HTMLElement();
 	dom.xml = isxml;
 
-	while (html)
-		html = parseElements(html, dom);
+	let parent = dom;
+	let length = html.length;
+	let pos = 0;
+	let search = 0;
+	let text = '';
+	let iscomment = true;
+	let iscdata = true;
 
+	// Count of opened elements
+	let opened = new Map();
+
+	let push = function(value, cdata) {
+
+		if (trim && !cdata)
+			value = value.trim();
+
+		if (!value)
+			return;
+
+		let obj = new HTMLElement();
+		obj.xml = isxml;
+		obj.tagName = 'TEXT';
+		obj.attrs = {};
+		obj.textContent = value;
+		obj.parentNode = parent;
+
+		if (cdata)
+			obj.cdata = true;
+
+		parent.children.push(obj);
+	};
+
+	let flush = function() {
+		if (text) {
+			push(text);
+			text = '';
+		}
+	};
+
+	let close = function(node) {
+		let name = isxml ? node.raw : node.tagName;
+		opened.set(name, opened.get(name) - 1);
+		parent = node.parentNode;
+	};
+
+	while (pos < length) {
+
+		let beg = html.indexOf('<', search);
+		if (beg === -1)
+			break;
+
+		let c = html.charCodeAt(beg + 1);
+
+		// </
+		if (c === 47) {
+
+			let end = html.indexOf('>', beg + 2);
+			if (end === -1)
+				break;
+
+			text += html.substring(pos, beg);
+			flush();
+			pos = search = end + 1;
+
+			let name = html.substring(beg + 2, end).trim();
+			let tag = isxml ? name : name.toUpperCase();
+
+			if (opened.get(tag)) {
+				// Unclosed elements are closed too
+				while ((isxml ? parent.raw : parent.tagName) !== tag)
+					close(parent);
+				close(parent);
+			} else if (onerror) {
+				// The end tag without the start tag is skipped
+				onerror('/' + name);
+			}
+
+			continue;
+		}
+
+		// <! or <?
+		if (c === 33 || c === 63) {
+
+			text += html.substring(pos, beg);
+
+			let end;
+
+			if (iscomment && html.startsWith('<!--', beg)) {
+				end = html.indexOf('-->', beg + 4);
+				if (end !== -1) {
+					pos = search = end + 3;
+					continue;
+				}
+				iscomment = false;
+			} else if (iscdata && html.startsWith('<![CDATA[', beg)) {
+				end = html.indexOf(']]>', beg + 9);
+				if (end !== -1) {
+					flush();
+					push(html.substring(beg + 9, end), true);
+					pos = search = end + 3;
+					continue;
+				}
+				iscdata = false;
+			}
+
+			// doctype or xml
+			end = html.indexOf('>', beg + 2);
+			pos = search = end === -1 ? length : (end + 1);
+			continue;
+		}
+
+		// It isn't a tag, e.g. "a < b"
+		if (!((c > 96 && c < 123) || (c > 64 && c < 91) || c === 95 || c === 58 || c > 127)) {
+			search = beg + 1;
+			continue;
+		}
+
+		REG_TAGNAME.lastIndex = beg + 1;
+
+		let raw = REG_TAGNAME.exec(html)[0];
+		let index = beg + 1 + raw.length;
+		let attrs = {};
+
+		while (true) {
+
+			REG_TAGEND.lastIndex = index;
+			if (REG_TAGEND.test(html))
+				break;
+
+			REG_ATTR.lastIndex = index;
+			let m = REG_ATTR.exec(html);
+			if (!m) {
+				index = -1;
+				break;
+			}
+
+			index = REG_ATTR.lastIndex;
+
+			if (!REG_INVALIDATTR.test(m[1]))
+				attrs[m[1]] = (m[2] || m[3] || m[4] || '').trim();
+		}
+
+		// The tag isn't complete
+		if (index === -1)
+			break;
+
+		text += html.substring(pos, beg);
+		flush();
+		pos = search = REG_TAGEND.lastIndex;
+
+		let node = new HTMLElement();
+		node.xml = isxml;
+		node.tagName = raw.toUpperCase();
+		node.attrs = attrs;
+		node.raw = raw;
+
+		index = raw.indexOf(':');
+		if (index !== -1)
+			node.prefix = node.tagName.substring(0, index + 1);
+
+		if (html.charCodeAt(pos - 2) === 47 || (!isxml && VOID[node.tagName] === 1))
+			node.unpair = true;
+
+		if (!isxml) {
+			let previous = AUTOCLOSE[node.tagName];
+			if (previous) {
+				while (previous[parent.tagName] === 1)
+					close(parent);
+			}
+		}
+
+		node.parentNode = parent;
+		parent.children.push(node);
+
+		if (node.unpair)
+			continue;
+
+		parent = node;
+		index = isxml ? raw : node.tagName;
+		opened.set(index, (opened.get(index) || 0) + 1);
+
+		let end = isxml ? null : RAW[node.tagName];
+		if (end) {
+			end.lastIndex = pos;
+			let m = end.exec(html);
+			search = m ? m.index : length;
+			push(html.substring(pos, search));
+			pos = search;
+		}
+	}
+
+	text += html.substring(pos);
+	flush();
 	return dom;
 }
 
