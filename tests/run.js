@@ -60,6 +60,9 @@ tests.push('common/flowstream-events.js');
 tests.push('common/flowstream-cloning.js');
 tests.push('common/flowstream-orphan.js');
 tests.push('common/pipeline-paths.js');
+tests.push('common/filestorage-safety.js');
+tests.push('common/filestorage-log.js');
+tests.push('common/jsonschema.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');
