@@ -386,7 +386,8 @@ exports.cors = function(url) {
 
 exports.sort = function() {
 
-	var cache = {};
+	// Caches have no prototype: a URL address such as "/constructor/" can't match an inherited property
+	var cache = Object.create(null);
 	var tmp;
 	var key;
 
@@ -400,7 +401,7 @@ exports.sort = function() {
 		tmp = cache[key];
 
 		if (!tmp)
-			tmp = cache[key] = {};
+			tmp = cache[key] = Object.create(null);
 
 		var u = [];
 		for (let path of route.url)
@@ -420,8 +421,11 @@ exports.sort = function() {
 			tmp[k] = [route];
 	}
 
+	for (let method in cache)
+		dynamicindex(cache[method].D);
+
 	F.routes.routescache = cache;
-	cache = {};
+	cache = Object.create(null);
 
 	for (let route of F.routes.websockets) {
 
@@ -445,8 +449,9 @@ exports.sort = function() {
 			tmp[k] = [route];
 	}
 
+	dynamicindex(cache.D);
 	F.routes.websocketscache = cache;
-	cache = {};
+	cache = Object.create(null);
 
 	for (let route of F.routes.files) {
 
@@ -476,47 +481,150 @@ exports.sort = function() {
 	DEBUG && F.TSourceMap.refresh();
 };
 
-function compareflags(ctrl, routes, auth) {
+// Dynamic routes grouped by the count of segments and by the first segment, the order of routes is kept
+function dynamicindex(routes) {
+
+	if (!routes)
+		return;
+
+	let index = Object.create(null);
+
+	// Wildcards have always a lower priority and they can match any count of segments
+	index.wildcard = [];
+
+	for (let route of routes) {
+		if (route.wildcard)
+			index.wildcard.push(route);
+		else if (route.url[0][0] !== '{')
+			index[route.url.length + '/' + route.url[0]] = [];
+	}
 
 	for (let route of routes) {
 
-		if (route.ext && !route.ext[ctrl.ext])
+		if (route.wildcard)
 			continue;
 
-		if (auth && route.auth && route.auth !== auth)
-			continue;
+		let length = route.url.length;
 
-		if (route.flags.referrer || route.flags.referer) {
-			if (!ctrl.headers.referer || ctrl.headers.referer.indexOf(ctrl.headers.host) === -1)
-				continue;
-		}
+		if (route.url[0][0] === '{') {
 
-		if (route.flags.json && ctrl.datatype !== 'json')
-			continue;
+			// The first segment is a parameter, so the route belongs to all groups with the same count of segments
+			for (let key in index) {
+				if (key.startsWith(length + '/'))
+					index[key].push(route);
+			}
 
-		if (route.flags.xml && ctrl.datatype !== 'xml')
-			continue;
+			if (index[length])
+				index[length].push(route);
+			else
+				index[length] = [route];
 
-		if (route.flags.debug && !DEBUG)
-			continue;
-
-		if (route.flags.release && DEBUG)
-			continue;
-
-		if (route.flags.xhr && !ctrl.xhr)
-			continue;
-
-		if (route.flags.upload && ctrl.datatype !== 'multipart')
-			continue;
-
-		if (route.flags.mobile && !ctrl.mobile)
-			continue;
-
-		if (route.flags.robot && !ctrl.robot)
-			continue;
-
-		return route;
+		} else
+			index[length + '/' + route.url[0]].push(route);
 	}
+
+	routes.index = index;
+}
+
+function checkflags(ctrl, route, auth) {
+
+	if (route.ext && !route.ext[ctrl.ext])
+		return false;
+
+	if (auth && route.auth && route.auth !== auth)
+		return false;
+
+	if (route.flags.referrer || route.flags.referer) {
+		if (!ctrl.headers.referer || ctrl.headers.referer.indexOf(ctrl.headers.host) === -1)
+			return false;
+	}
+
+	if (route.flags.json && ctrl.datatype !== 'json')
+		return false;
+
+	if (route.flags.xml && ctrl.datatype !== 'xml')
+		return false;
+
+	if (route.flags.debug && !DEBUG)
+		return false;
+
+	if (route.flags.release && DEBUG)
+		return false;
+
+	if (route.flags.xhr && !ctrl.xhr)
+		return false;
+
+	if (route.flags.upload && ctrl.datatype !== 'multipart')
+		return false;
+
+	if (route.flags.mobile && !ctrl.mobile)
+		return false;
+
+	if (route.flags.robot && !ctrl.robot)
+		return false;
+
+	return true;
+}
+
+function compareflags(ctrl, routes, auth) {
+	for (let route of routes) {
+		if (checkflags(ctrl, route, auth))
+			return route;
+	}
+}
+
+function comparedynamic(ctrl, routes, auth, skip) {
+	for (let route of routes) {
+		if (route.compare(ctrl) && (skip || checkflags(ctrl, route, auth)))
+			return route;
+	}
+}
+
+function lookuproute(ctrl, cache, auth, skip) {
+
+	var arr = ctrl.split2;
+	var length = arr.length;
+	var key = ctrl.uri.key;
+	var route;
+
+	// Checks fixed URL
+	var routes = cache[key[key.length - 1] === '/' ? key.substring(1, key.length - 1) : key.substring(1)];
+	if (routes) {
+		route = skip ? routes[0] : compareflags(ctrl, routes, auth);
+		if (route)
+			return route;
+	}
+
+	// Dynamic routes
+	if (cache.D && !(length === 1 && arr[0] === '/')) {
+
+		let index = cache.D.index;
+
+		routes = index[length + '/' + arr[0]] || index[length];
+		route = routes ? comparedynamic(ctrl, routes, auth, skip) : null;
+
+		if (!route && index.wildcard.length)
+			route = comparedynamic(ctrl, index.wildcard, auth, skip);
+
+		if (route)
+			return route;
+	}
+
+	// Wildcard
+	key = arr.join('/');
+
+	for (let i = 0; i < length; i++) {
+		routes = cache[key + '/*'];
+		if (routes) {
+			route = skip ? routes[0] : compareflags(ctrl, routes, auth);
+			if (route)
+				return route;
+		}
+		key = key.substring(0, key.lastIndexOf('/'));
+	}
+
+	routes = cache['/*'];
+	return (routes ? skip ? routes[0] : compareflags(ctrl, routes, auth) : null) || null;
 }
 
 exports.lookup = function(ctrl, auth = 0, skip = false) {
@@ -525,72 +633,8 @@ exports.lookup = function(ctrl, auth = 0, skip = false) {
 	// auth 1: logged
 	// auth 2: unlogged
 
-	var key = ctrl.method;
-	var tmp = F.routes.routescache[key];
-	if (!tmp)
-		return null;
-
-	var arr = ctrl.split;
-	var length = arr.length;
-	var route;
-	var item;
-
-	var url = (ctrl.uri.key[ctrl.uri.key.length - 1] === '/' ? ctrl.uri.key.substring(1, ctrl.uri.key.length - 1) : ctrl.uri.key.substring(1));
-
-	// Checks fixed URL
-	var routes = tmp[url];
-	if (routes) {
-		if (skip)
-			return routes[0];
-		route = compareflags(ctrl, routes, auth);
-		if (route)
-			return route;
-		routes = null;
-	}
-
-	// Dynamic routes
-	if (tmp.D && !(length === 1 && arr[0] === '/')) {
-		for (let r of tmp.D) {
-			if (r.url.length === length || r.wildcard) {
-				if (r.compare(ctrl)) {
-					if (!routes)
-						routes = [];
-					if (skip)
-						return r;
-					routes.push(r);
-				}
-			}
-		}
-		if (routes) {
-			if (skip)
-				return routes[0];
-			route = compareflags(ctrl, routes, auth);
-			if (route)
-				return route;
-		}
-		routes = null;
-	}
-
-	// Wildcard
-	routes = [];
-	for (var i = 0; i < length; i++) {
-		var url = ctrl.split2.slice(0, length - i).join('/') + '/*';
-		item = tmp[url];
-		if (item) {
-			if (skip)
-				return item[0];
-			routes.push.apply(routes, item);
-		}
-	}
-
-	item = tmp['/*'];
-	if (item) {
-		if (skip)
-			return item[0];
-		routes.push.apply(routes, item);
-	}
-
-	return routes && routes.length ? compareflags(ctrl, routes, auth) : route;
+	var cache = F.routes.routescache[ctrl.method];
+	return cache ? lookuproute(ctrl, cache, auth, skip) : null;
 };
 
 exports.split = function(url, lowercase) {
@@ -735,14 +779,13 @@ exports.lookupfile = function(ctrl, auth = 0) {
 			return compareflags(ctrl, routes, auth);
 
 		// Wildcard
-		let length = ctrl.split2.length;
-		routes = [];
+		key = ctrl.split2.join('/');
 
-		for (let i = 0; i < length; i++) {
-			let url = ctrl.split2.slice(0, length - i).join('/') + '/*';
-			let item = F.routes.filescache[url];
+		for (let i = 0; i < ctrl.split2.length; i++) {
+			let item = F.routes.filescache[key + '/*'];
 			if (item)
 				return item[0];
+			key = key.substring(0, key.lastIndexOf('/'));
 		}
 	}
 };
@@ -753,68 +796,7 @@ exports.lookupwebsocket = function(ctrl, auth = 0, skip = false) {
 	// auth 1: logged
 	// auth 2: unlogged
 
-	var tmp = F.routes.websocketscache;
-	var arr = ctrl.split2;
-	var length = arr.length;
-	var route;
-	var item;
-
-	var url = (ctrl.uri.key[ctrl.uri.key.length - 1] === '/' ? ctrl.uri.key.substring(1, ctrl.uri.key.length - 1) : ctrl.uri.key.substring(1));
-
-	// Checks fixed URL
-	var routes = tmp[url];
-	if (routes) {
-		if (skip)
-			return routes[0];
-		route = compareflags(ctrl, routes, auth);
-		if (route)
-			return route;
-		routes = null;
-	}
-
-	// Dynamic routes
-	if (tmp.D) {
-		for (var i = 0; i < tmp.D.length; i++) {
-			var r = tmp.D[i];
-			if (r.url.length === length || r.wildcard) {
-				if (r.compare(ctrl)) {
-					if (!routes)
-						routes = [];
-					routes.push(r);
-				}
-			}
-		}
-
-		if (routes) {
-			if (skip)
-				return routes[0];
-			route = compareflags(ctrl, routes, auth);
-			if (route)
-				return route;
-		}
-		routes = null;
-	}
-
-	// Wildcard
-	routes = [];
-	for (var i = 0; i < length; i++) {
-		var url = ctrl.split2.slice(0, length - i).join('/') + '/*';
-		item = tmp[url];
-		if (item) {
-			if (skip)
-				return item[0];
-			routes.push.apply(routes, item);
-		}
-	}
-
-	item = tmp['/*'];
-	if (item) {
-		if (skip)
-			return item[0];
-		routes.push.apply(routes, item);
-	}
-
-	return routes && routes.length ? compareflags(ctrl, routes, auth) : null;
+	return lookuproute(ctrl, F.routes.websocketscache, auth, skip);
 };
 
 function Proxy(url, target) {

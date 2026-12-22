@@ -65,6 +65,7 @@ tests.push('common/filestorage-log.js');
 tests.push('common/jsonschema.js');
 tests.push('common/nosql-writes.js');
 tests.push('common/querybuilder-input.js');
+tests.push('common/routing-lookup.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');
