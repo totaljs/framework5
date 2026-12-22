@@ -4,12 +4,17 @@
 
 const ErrorBuilder = F.TBuilders.ErrorBuilder;
 
+// Identifiers are received from clients, so objects can't contain a prototype
+const newobject = () => Object.create(null);
+
 var Cache = {
-	subscribers: {},
-	swatchers: {},    // watchers for subscribers
-	scache: {},       // cache for subscribers
-	pcache: {},       // cache for publishers
-	calls: {},
+	subscribers: newobject(),
+	swatchers: newobject(),    // watchers for subscribers
+	scache: newobject(),       // cache for subscribers
+	pcache: newobject(),       // cache for publishers
+	calls: newobject(),
+	names: null,               // names with at least one subscribed client
+	meta: null,                // serialized meta data for new clients
 	socket: null,
 	timeout: null,
 	url: ''
@@ -17,13 +22,58 @@ var Cache = {
 
 exports.cache = Cache;
 
+// The schema can be a raw JSON schema without methods
+function transform(schema, data) {
+	return F.TUtils.jsonschematransform.call(schema, data);
+}
+
+// Executes the call and answers max. once
+function execcall(call, client, msg) {
+
+	var done = false;
+	var callback = function(err, response) {
+
+		if (done)
+			return;
+
+		done = true;
+
+		if (err) {
+			msg.error = true;
+			msg.data = err instanceof ErrorBuilder ? err.output() : [{ error: err + '' }];
+		} else {
+			msg.success = true;
+			msg.data = response;
+		}
+
+		client.send(msg);
+	};
+
+	try {
+		var response = transform(call.schema, msg.data);
+		if (response.error)
+			callback(response.error);
+		else
+			call.callback(response.response, callback, client);
+	} catch (e) {
+		F.error(e, 'TMS | call', msg.id);
+		callback(e);
+	}
+}
+
 function tmscontroller($) {
 
 	var temporary = F.temporary;
 
 	Cache.socket = $;
+	Cache.names = null;
 
-	$.autodestroy(() => Cache.socket = null);
+	$.autodestroy(function() {
+		if (Cache.socket === $)
+			Cache.socket = null;
+	});
+
+	$.on('close', () => Cache.names = null);
 
 	$.on('open', function(client) {
 
@@ -45,7 +95,7 @@ function tmscontroller($) {
 		}
 
 		delete temporary.tmsblocked[client.ip];
-		client.$subscribers = {};
+		client.$subscribers = newobject();
 		client.tmsready = true;
 		refresh(client);
 	});
@@ -65,40 +115,18 @@ function tmscontroller($) {
 				F.stats.performance.subscribe++;
 				var schema = Cache.scache[msg.id];
 				if (schema) {
-					response = schema.transform(msg.data);
+					response = transform(schema, msg.data);
 					if (!response.error)
-						F.TTMS.subscribe(msg.id, response, client);
+						F.TTMS.subscribe(msg.id, response.response, client);
 				}
 			} else if (msg.type === 'subscribers' && msg.subscribers instanceof Array) {
-				client.$subscribers = {};
+				Cache.names = null;
+				client.$subscribers = newobject();
 				for (let sub of msg.subscribers)
 					client.$subscribers[sub] = true;
-			} else if (msg.type === 'call' && msg.id) {
-				var tmp = Cache.calls[msg.id];
-				if (tmp) {
-					F.stats.performance.call++;
-					response = tmp.schema.transform(msg.data);
-					if (response.error) {
-						msg.data = response.error instanceof ErrorBuilder ? response.error.output() : response.response.toString();
-						msg.error = true;
-						client.send(msg);
-					} else {
-						tmp.callback(response.response, function(err, response) {
-							if (err) {
-								msg.error = true;
-								if (err instanceof ErrorBuilder)
-									msg.data = err.output();
-								else
-									msg.data = [{ error: err + '' }];
-							} else {
-								msg.success = true;
-								msg.data = response;
-							}
-							if (client && !client.isClosed)
-								client.send(msg);
-						}, client);
-					}
-				}
+			} else if (msg.type === 'call' && Cache.calls[msg.id]) {
+				F.stats.performance.call++;
+				execcall(Cache.calls[msg.id], client, msg);
 			} else {
 				msg.error = true;
 				msg.data = new ErrorBuilder().push(404).output();
@@ -116,9 +144,9 @@ exports.client = function(url, token, callback) {
 	}
 
 	var client = F.TWebSocket.createclient();
-	var publishers = {};
-	var subscribers = {};
-	var callbacks = {};
+	var publishers = newobject();
+	var subscribers = newobject();
+	var callbacks = newobject();
 	var isopen = false;
 	var callbackid = 0;
 	var timeout;
@@ -129,18 +157,27 @@ exports.client = function(url, token, callback) {
 	client.options.reconnectserver = true;
 	client.ready = false;
 
+	// Finishes the call, the callback can be executed only once
+	var finish = function(id, err, response) {
+		let obj = callbacks[id];
+		if (obj) {
+			delete callbacks[id];
+			clearTimeout(obj.timeout);
+			obj.callback(err, response);
+		}
+	};
+
+	var finishall = function(err) {
+		for (let key in callbacks)
+			setImmediate(finish, key, err);
+	};
+
 	client.on('destroy', function() {
 
-		publishers = null;
-		subscribers = null;
-
-		for (let key in callbacks) {
-			let item = callbacks[key];
-			clearTimeout(item.timeout);
-			item.callback && item.callback('TMS has been destroyed');
-		}
-
-		callbacks = null;
+		isopen = false;
+		publishers = newobject();
+		subscribers = newobject();
+		finishall('TMS has been destroyed');
 
 		timeout && clearTimeout(timeout);
 		timeout = null;
@@ -149,6 +186,9 @@ exports.client = function(url, token, callback) {
 	client.on('close', function(e) {
 		isopen = false;
 		client.ready = false;
+
+		// The answer can't be received by the next connection
+		finishall('TMS is offline');
 
 		if (callback) {
 			callback(e);
@@ -159,12 +199,7 @@ exports.client = function(url, token, callback) {
 
 	client.on('message', function(msg) {
 		if (msg.type === 'call') {
-			if (callbacks[msg.callbackid]) {
-				let tmp = callbacks[msg.callbackid];
-				tmp.callback(msg.error ? ErrorBuilder.assign(msg.data) : null, msg.success ? msg.data : null);
-				tmp.timeout && clearTimeout(tmp.timeout);
-				delete callbacks[msg.callbackid];
-			}
+			finish(msg.callbackid, msg.error ? ErrorBuilder.assign(msg.data) : null, msg.success ? msg.data : null);
 		} else if (msg.type === 'publish' && subscribers[msg.id] && publishers[msg.id]) {
 			var err = new ErrorBuilder();
 			var data = F.TJSONSchema.transform(publishers[msg.id], err, msg.data, true);
@@ -173,7 +208,7 @@ exports.client = function(url, token, callback) {
 					fn(data);
 			}
 		} else if (msg.type === 'meta') {
-			publishers = {};
+			publishers = newobject();
 			for (let item of msg.publish)
 				publishers[item.id] = item.schema;
 			sync_subscribers();
@@ -189,11 +224,7 @@ exports.client = function(url, token, callback) {
 		}
 	});
 
-	var timeouthandler = function(id) {
-		let obj = callbacks[id];
-		obj.callback && obj.callback('408: Timeout');
-		delete callbacks[id];
-	};
+	var timeouthandler = id => finish(id, '408: Timeout');
 
 	client.call = function(name, data, callback, timeout) {
 		if (callback)
@@ -241,7 +272,16 @@ exports.client = function(url, token, callback) {
 
 function refresh(client) {
 
+	if (!client)
+		Cache.meta = null;
+
 	if (Cache.socket) {
+
+		// Clients receive the same data, so they are serialized only once
+		if (client && Cache.meta) {
+			client.send(Cache.meta, true);
+			return;
+		}
 
 		var subscribed = [];
 		var published = [];
@@ -257,14 +297,16 @@ function refresh(client) {
 			calls.push({ id: key, schema: Cache.calls[key].schema });
 
 		var msg = { type: 'meta', name: F.config.name, subscribe: subscribed, publish: published, subscribers: Object.keys(Cache.subscribers), call: calls };
-		if (client)
-			client.send(msg);
-		else
-			Cache.socket.send(msg);
+		if (client) {
+			Cache.meta = JSON.stringify(msg);
+			client.send(Cache.meta, true);
+		} else
+			Cache.socket.send(msg, client => client.tmsready);
 	}
 }
 
 exports.refresh = function() {
+	Cache.meta = null;
 	Cache.timeout && clearTimeout(Cache.timeout);
 	Cache.timeout = setTimeout(refresh, 500);
 };
@@ -316,10 +358,36 @@ exports.newsubscribe = function(name, schema, callback) {
 
 };
 
+// Returns "true" if some client subscribes the name
+exports.subscribed = function(name) {
+
+	if (!Cache.socket)
+		return false;
+
+	// The list is cleaned when a client is changed
+	if (!Cache.names) {
+		Cache.names = newobject();
+		for (let key in Cache.socket.connections) {
+			let client = Cache.socket.connections[key];
+			if (client.tmsready) {
+				for (let id in client.$subscribers)
+					Cache.names[id] = true;
+			}
+		}
+	}
+
+	return Cache.names[name] === true;
+};
+
+// Sends data to subscribed clients without checking of the publisher
+exports.send = function(name, value) {
+	Cache.socket.send({ type: 'publish', id: name, data: value }, client => client.tmsready && client.$subscribers[name]);
+};
+
 exports.publish = function(name, value) {
 	if (Cache.socket && Cache.pcache[name]) {
 		F.stats.performance.publish++;
-		Cache.socket.send({ type: 'publish', id: name, data: value }, client => client.tmsready && client.$subscribers[name]);
+		exports.subscribed(name) && exports.send(name, value);
 	}
 };
 
@@ -366,6 +434,9 @@ exports.unsubscribe = function(name, callback) {
 F.on('$tms', function() {
 
 	var endpoint = F.config.$tmsurl;
+
+	// The name of the app could be changed
+	Cache.meta = null;
 	var is = Cache.url !== endpoint;
 
 	if ((is || !F.config.$tms) && Cache.route) {

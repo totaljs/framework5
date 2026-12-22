@@ -184,6 +184,11 @@ Options.prototype.publish = function(value) {
 
 	if (F.TTMS.cache.socket && schema) {
 
+		F.stats.performance.publish++;
+
+		if (!F.TTMS.subscribed(name))
+			return self;
+
 		// Only declared fields are sent
 		var tmp = {};
 		for (var key in value) {
@@ -191,8 +196,7 @@ Options.prototype.publish = function(value) {
 				tmp[key] = value[key];
 		}
 
-		F.stats.performance.publish++;
-		F.TTMS.cache.socket.send({ type: 'publish', id: name, data: tmp }, client => client.tmsready && client.$subscribers[name]);
+		F.TTMS.send(name, tmp);
 	}
 
 	return self;

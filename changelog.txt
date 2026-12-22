@@ -162,6 +162,12 @@
 - fixed `Flow`: `exec()`, `eval()` and `trigger()` in `Flow.module`, `instance.vary()` in the worker, removing of HTTP routes in the main thread, identifiers in `onerror()`
 - fixed `Flow`: timeout of TMS calls, saving of a TMS source executed the callback twice
 - fixed `Flow` designer: duplicated errors, an answer for `component_remove`, cleaned activities and data in the event `dashboard`
+- improved performance of `TMS`: `PUBLISH()` and `$.publish()` don't process data without subscribers, meta data are serialized once for all clients
+- fixed `SUBSCRIBE()`: the callback receives data directly, not the object `{ error, response }`
+- fixed `TMS` calls: a missing call, an exception in the call and a lost connection finish the call with an error immediately, the callback is executed only once
+- fixed `TMS`: `NEWSUBSCRIBE()` and `NEWCALL()` with a raw JSON schema, identifiers such as `constructor` from clients
+- fixed `WebSocket`: `socket.close()` broke the counter `online`, so `autodestroy()` could disconnect active clients
+- fixed `WebSocket`: an exception in the handler delayed next messages
 
 ========================
 0.0.20

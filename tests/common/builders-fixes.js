@@ -107,10 +107,12 @@ Test.push('Builders fixes', function(next) {
 			// TMS
 			var sent = [];
 			var socket = F.TTMS.cache.socket;
-			F.TTMS.cache.socket = { send: msg => sent.push(msg) };
+			F.TTMS.cache.socket = { connections: { client: { tmsready: true, $subscribers: { 'Test|publish': true, 'Test|publish_input': true }}}, send: msg => sent.push(msg) };
+			F.TTMS.cache.names = null;
 			await ACTION('Test|publish').promise();
 			await ACTION('Test|publish_input', { name: 'A' }).promise();
 			F.TTMS.cache.socket = socket;
+			F.TTMS.cache.names = null;
 			sent = sent.filter(n => n.type === 'publish').map(n => n.data);
 			check('publish() sends only declared fields', JSON.stringify(sent) === '[{"id":"1","address":{"city":"BB"}},{"name":"A","dt":1}]', sent);
 

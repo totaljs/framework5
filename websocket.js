@@ -241,8 +241,12 @@ Controller.prototype.onclose = function() {
 
 	clear(ctrl);
 
-	delete ctrl.parent.connections[ctrl.ID];
-	ctrl.parent.online--;
+	// "WebSocket.close()" removes all connections and resets the counter
+	if (ctrl.parent.connections[ctrl.ID] === ctrl) {
+		delete ctrl.parent.connections[ctrl.ID];
+		ctrl.parent.online--;
+	}
+
 	ctrl.parent.$events.close && ctrl.parent.emit('close', ctrl, ctrl.closecode, ctrl.closemessage);
 
 	ctrl.socket.removeAllListeners();
@@ -795,7 +799,17 @@ function receivemessage(ctrl) {
 	var data = body ? (body.length === 1 ? body[0] : Buffer.concat(body, current.bodysize)) : Buffer.alloc(0);
 	current.body = null;
 	current.bodysize = 0;
-	ctrl.decode(data);
+
+	try {
+		ctrl.decode(data);
+	} catch (e) {
+		// An error in the handler can't stop processing of next messages
+		setImmediate(receiveerror, e);
+	}
+}
+
+function receiveerror(err) {
+	throw err;
 }
 
 // Executes the callback after processing of all received messages
@@ -969,6 +983,7 @@ WebSocket.prototype.destroy = function() {
 	if (!self.connections)
 		return self;
 
+	self.$destroyed = true;
 	self.close();
 	self.$events.destroy && self.emit('destroy');
 	delete F.connections[self.url];
@@ -1019,7 +1034,7 @@ function wsdestroy_open() {
 function wsdestroy_close(self) {
 
 	// Checks again online state
-	if (self.online) {
+	if (self.online || self.$destroyed) {
 		self.autocloseid = null;
 		return;
 	}
@@ -1045,8 +1060,10 @@ WebSocket.prototype.autodestroy = function(callback) {
 	callback && self.autodestroyitems.push(callback);
 	self.on('open', wsdestroy_open);
 	self.on('close', function() {
-		if (!self.online)
+		if (!self.online && !self.$destroyed) {
+			self.autocloseid && clearTimeout(self.autocloseid);
 			self.autocloseid = setTimeout(wsdestroy_close, 5000, self);
+		}
 	});
 
 	return self;
