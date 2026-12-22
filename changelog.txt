@@ -168,6 +168,10 @@
 - fixed `TMS`: `NEWSUBSCRIBE()` and `NEWCALL()` with a raw JSON schema, identifiers such as `constructor` from clients
 - fixed `WebSocket`: `socket.close()` broke the counter `online`, so `autodestroy()` could disconnect active clients
 - fixed `WebSocket`: an exception in the handler delayed next messages
+- improved performance of `API()`, methods such as `.callback()` or `.promise()` must be called synchronously
+- fixed `API()`: exceptions in `NEWAPI()` finish the call with an error, the callback is executed only once
+- fixed `API()`: `.done()` threw an exception, `.logerror()` didn't work, `.error(err, true)` with an empty array
+- fixed `TotalAPI`: a duplicated callback for text responses, `.output(filename)`, aborted responses and errors without a body
 
 ========================
 0.0.20

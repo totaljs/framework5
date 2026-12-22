@@ -113,7 +113,6 @@ APICallProto.done = function($, callback) {
 			$.invalid(err);
 		else if (callback)
 			callback(response);
-		t.free();
 	};
 	return t;
 };
@@ -162,7 +161,7 @@ APICallProto.error = APICallProto.err = function(err, reverse) {
 };
 
 APICallProto.logerror = function() {
-	this.$loggerror = true;
+	this.$logerror = true;
 	return this;
 };
 
@@ -177,9 +176,7 @@ APICallProto.evaluate = function(err, response) {
 	const t = this;
 	if (!err && t.$error) {
 		if (t.$error_reverse) {
-			if (response)
-				err = t.$error;
-			else if (response instanceof Array && response.length)
+			if (response instanceof Array ? response.length : response)
 				err = t.$error;
 		} else if (!response)
 			err = t.$error;
@@ -187,7 +184,7 @@ APICallProto.evaluate = function(err, response) {
 			err = t.$error;
 	}
 
-	if (t.$logerror)
+	if (err && t.$logerror)
 		F.error(err, 'API: ' + t.options.name + ' --> ' + t.options.schema);
 
 	if (err) {
@@ -215,7 +212,34 @@ function execapi(api) {
 			}
 		}
 
-		conn.callback.call(api, api.options, (err, response) => api.evaluate(err, response));
+		let done = false;
+
+		// The callback can be executed only once
+		const next = function(err, response) {
+			if (!done) {
+				done = true;
+				api.evaluate(err, response);
+			}
+		};
+
+		const fail = function(err) {
+
+			// The error comes from the callback of the caller
+			if (done)
+				throw err;
+
+			F.error(err, 'API: ' + api.options.name + ' --> ' + api.options.schema);
+			next(err);
+		};
+
+		try {
+			const promise = conn.callback.call(api, api.options, next);
+			if (promise instanceof Promise)
+				promise.catch(fail);
+		} catch (e) {
+			fail(e);
+		}
+
 	} else
 		api.evaluate('API is not initialized');
 }
@@ -227,9 +251,18 @@ exports.exec = function(name, schema, data, $) {
 	api.options.schema = schema;
 	api.options.data = data;
 	api.options.controller = $;
-	setImmediate(execapi, api);
+
+	// Methods like "callback()" must be called synchronously
+	process.nextTick(execapi, api);
 	return api;
 };
+
+// Reads the entire response
+function readresponse(stream, callback) {
+	const buffer = [];
+	stream.on('data', chunk => buffer.push(chunk));
+	F.cleanup(stream, () => callback(stream.readableEnded ? null : 'The response has been aborted', Buffer.concat(buffer)));
+}
 
 exports.newapi('TotalAPI,TAPI', function(opt, next) {
 
@@ -265,23 +298,24 @@ exports.newapi('TotalAPI,TAPI', function(opt, next) {
 			return;
 		}
 
-		const buffer = [];
-
 		// Error
 		if (response.status > 200) {
-			response.stream.on('data', chunk => buffer.push(chunk));
-			F.cleanup(response.stream, function() {
-				let output = Buffer.concat(buffer).toString('utf8');
-				let response = output.parseJSON();
-				next((response && response[0] && response[0].error) || output);
+			readresponse(response.stream, function(err, buffer) {
+				let output = buffer.toString('utf8');
+				let data = output.parseJSON();
+				next((data && data[0] && data[0].error) || output || (response.status + ''));
 			});
 			return;
 		}
 
 		if (!opt.output || opt.output === 'json' || opt.output === 'html' || opt.output === 'plain' || opt.output === 'text' || opt.output === 'base64' || opt.output === 'buffer' || opt.output === 'binary') {
-			response.stream.on('data', chunk => buffer.push(chunk));
-			F.cleanup(response.stream, function() {
-				let output = Buffer.concat(buffer);
+			readresponse(response.stream, function(err, output) {
+
+				if (err) {
+					next(err);
+					return;
+				}
+
 				if (opt.output === 'base64') {
 					output = output.toString('base64');
 				} else if (opt.output !== 'binary' && opt.output !== 'buffer') {
@@ -295,9 +329,7 @@ exports.newapi('TotalAPI,TAPI', function(opt, next) {
 
 					output = output.toString('utf8');
 
-					if (REG_TEXT.test(type)) {
-						next(null, output);
-					} else if (!opt.output || opt.output === 'json')
+					if (!REG_TEXT.test(type) && (!opt.output || opt.output === 'json'))
 						output = output.parseJSON(true);
 				}
 				next(null, output);
@@ -335,9 +367,7 @@ exports.newapi('TotalAPI,TAPI', function(opt, next) {
 			return;
 		}
 
-		const writer = F.Fs.createWriteStream(opt.output);
-		response.stream.pipe(writer);
-		F.cleanup(writer, () => opt.next(null, opt.output));
+		F.Stream.pipeline(response.stream, F.Fs.createWriteStream(opt.output), err => next(err ? err.toString() : null, err ? undefined : opt.output));
 	};
 
 	F.TUtils.request(req);
