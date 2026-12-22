@@ -218,9 +218,10 @@ The watcher of the debug mode treats two kinds of files differently:
 
 The log is the output of the debug process: the terminal it runs in, or the file the output is written to (for example `logs/debug.log`).
 
-- **After editing JavaScript, wait for its `UPD` line** and for the port to answer again before testing. The restart usually takes a few seconds, but a busy watcher can take much longer, so a fixed pause is a guess: a test that runs too early silently checks the old code and "passes" or "fails" for the wrong reason.
+- **After editing JavaScript, wait for its `UPD` line** and for the port to answer again before testing. The restart usually takes a second or two, but it can take much longer (up to a minute on a network disk without file system events), so a fixed pause is a guess: a test that runs too early silently checks the old code and "passes" or "fails" for the wrong reason.
 - **After editing only a view or a static file, test at once.** There will be no line in the log to wait for.
-- Save a real change: the watcher looks for changed content, and `touch` alone may not be noticed.
+- `public/` directories (also in plugins) are never watched. With bundles, a changed static file is used after the next restart.
+- A file that the application itself changes in each start is ignored after a few restarts (a line `--- IGN ---`).
 - A restart empties everything kept in the memory of the process: `MAIN`, `CACHE`, the counters of `BLOCKED()` and cached sessions. A test of a rate limit has to finish between two restarts.
 - `ON('ready')` runs again after every restart, so a handler of it must be safe to repeat.
 
@@ -1880,7 +1881,12 @@ Good uses: expiring sessions, refreshing counters, light cleanup. Keep it fast.
 
 ### `CRON()`
 
-For wall-clock schedules. Standard 5-field cron; the returned object has `.remove()`.
+For wall-clock schedules. 5-field cron (minute, hour, day of the month, month, day of the week); the returned object has `.remove()`.
+
+- Supported: `*`, `5`, `1,2,10-12`, `8-18/2`, `*/15`, `22-6`, names (`mon-fr`, `jan`), `0` or `7` = Sunday, `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`.
+- An invalid expression throws an error.
+- The day of the month **and** the day of the week must match both (`0 0 13 * fri` = Friday the 13th).
+- The handler is executed within a few seconds after the minute starts. Errors are logged and don't affect other handlers.
 
 ```js
 CRON('*/5 * * * *', function() {
