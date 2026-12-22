@@ -149,6 +149,12 @@
 - fixed WebSocket: an exception in the `message` handler repeated the same message with next received data
 - fixed `WEBSOCKETCLIENT()`: a separator of `cookies`, `options.size` is used for all messages, masked messages from the server
 - fixed `PROXYCLIENT()`: it's connected again after a longer outage of the server
+- improved performance of `FlowStream`: faster messages in Node.js, existing instances are updated at once when the design is saved
+- fixed `FlowStream`: an invalid connection removed all connections to the same component, a removed instance stayed alive when the design was saved twice in the same millisecond
+- fixed `FlowStream`: `instance.cache` of all instances was lost after removing of an instance
+- fixed `FlowStream`: `instance.send()` ignored disabled and paused connections, `instance.send(null, data)` gave the same data to more receivers
+- fixed `FlowStream`: `flow.rewrite()` was not executed during loading, `flow.load()` and `flow.rewrite()` return errors of components
+- fixed `FlowStream`: missing `$.id` and `$.previd` in next components, `$.vars` and `$.cache` in messages from `flow.trigger()` and `instance.outputschemas`
 
 ========================
 0.0.20

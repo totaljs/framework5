@@ -7,10 +7,58 @@
 const BLACKLISTID = { paused: 1, groups: 1, tabs: 1 };
 const REG_ARGS = /\{{1,2}[a-z0-9_.-\s]+\}{1,2}/gi;
 const D = '__';
+const INPUTS = [];
 
+for (let i = 0; i < 50; i++)
+	INPUTS.push('message_' + i);
+
+// Name of the handler for the input
+function inputname(index) {
+	return INPUTS[index] || ('message_' + index);
+}
+
+// All properties are defined in the constructor, then all messages have the same (fast) structure
 function Message() {
 	this.ismessage = true;
 	this.cloned = 0;
+	this.id = undefined;
+	this.previd = undefined;
+	this.uid = undefined;
+	this.reference = undefined;
+	this.ref = undefined;
+	this.$events = undefined;
+	this.repo = undefined;
+	this.vars = undefined;
+	this.refs = undefined;
+	this.data = undefined;
+	this.error = undefined;
+	this.main = undefined;
+	this.controller = undefined;
+	this.instance = undefined;
+	this.from = undefined;
+	this.fromid = undefined;
+	this.fromcomponent = undefined;
+	this.to = undefined;
+	this.toid = undefined;
+	this.tocomponent = undefined;
+	this.output = undefined;
+	this.input = undefined;
+	this.index = undefined;
+	this.cache = undefined;
+	this.color = undefined;
+	this.count = undefined;
+	this.used = undefined;
+	this.processed = undefined;
+	this.duration = undefined;
+	this.ts = undefined;
+	this.middleware = undefined;
+	this.transformation = undefined;
+	this.$timeout = undefined;
+	this.$timeoutid = undefined;
+	this.$timeoutidtotal = undefined;
+	this.$emitevent = undefined;
+	this.$handed = undefined;
+	this.isdestroyed = undefined;
 }
 
 Message.prototype = {
@@ -172,7 +220,7 @@ MP.off = function(name, fn) {
 	const self = this;
 
 	if (!name) {
-		delete self.$events;
+		self.$events = null;
 		return;
 	}
 
@@ -437,7 +485,7 @@ MP.send = function(outputindex, data, clonedata, check, multiple) {
 			continue;
 
 		const schema = meta.flow[output.id];
-		if (schema && (schema.message || schema['message_' + output.index]) && schema.component && schema.ready && self.main.$can(true, output.id, output.index)) {
+		if (schema && (schema.message || schema[inputname(output.index)]) && schema.component && schema.ready && self.main.$can(true, output.id, output.index)) {
 			const next = meta.components[schema.component];
 			if (next && next.connected && !next.isdestroyed && !next.disabled) {
 
@@ -493,6 +541,7 @@ MP.send = function(outputindex, data, clonedata, check, multiple) {
 				self.main.stats.messages++;
 				self.main.stats.pending++;
 				self.main.mm++;
+				message.id = self.main.uid + self.main.stats.messages;
 
 				if (self.$events) {
 					self.$events.next && self.emit2('next', self, message);
@@ -839,18 +888,18 @@ FP.cleanforce = function() {
 									if (self.strict) {
 										if (target.inputs) {
 											if (!target.inputs.findItem('id', conn.index))
-												rem[conn.id] = 1;
+												rem[conn.id + D + conn.index] = 1;
 										} else if (!com.inputs || !com.inputs.findItem('id', conn.index))
-											rem[conn.id] = 1;
+											rem[conn.id + D + conn.index] = 1;
 									}
 								} else
-									rem[conn.id] = 1;
+									rem[conn.id + D + conn.index] = 1;
 							} else
-								rem[conn.id] = 1;
+								rem[conn.id + D + conn.index] = 1;
 						}
 					}
 
-					const arr = conns.remove(c => c == null || rem[c.id] === 1);
+					const arr = conns.remove(c => c == null || rem[c.id + D + c.index] === 1);
 					if (arr.length)
 						instance.connections[key2] = arr;
 					else
@@ -875,7 +924,7 @@ FP.cleanforce = function() {
 	// Clear cache
 	for (let key in self.meta.cache) {
 		if (!self.meta.flow[key])
-			delete self.meta.cache;
+			delete self.meta.cache[key];
 	}
 
 	var fn = key => self.meta.flow[key] == null;
@@ -1098,8 +1147,12 @@ FP.ontrigger = function(outputindex, data, controller, events) {
 		const instance = self.meta.components[schema.component];
 
 		if (outputindex == null) {
-			for (let key in schema.connections)
-				count += schema.send(key, data, controller, events);
+			const isclone = self.cloning != false && data && typeof(data) === 'object' && !(data instanceof Message);
+			for (let key in schema.connections) {
+				// The first receiver obtains the data without cloning
+				const value = count && isclone ? (data instanceof Buffer ? Buffer.from(data) : F.TUtils.clone(data)) : data;
+				count += schema.send(key, value, controller, events);
+			}
 			return count;
 		}
 
@@ -1111,9 +1164,13 @@ FP.ontrigger = function(outputindex, data, controller, events) {
 				for (let i = 0; i < conn.length; i++) {
 
 					const m = conn[i];
+
+					if (m.disabled || m.paused)
+						continue;
+
 					const target = self.meta.flow[m.id];
 
-					if (!target || (!target.message && !target['message_' + m.index]) || !self.$can(true, m.id, m.index))
+					if (!target || (!target.message && !target[inputname(m.index)]) || !self.$can(true, m.id, m.index))
 						continue;
 
 					const com = self.meta.components[target.component];
@@ -1165,7 +1222,7 @@ FP.ontrigger = function(outputindex, data, controller, events) {
 					// The first receiver obtains the data without cloning
 					// A forwarded message: only if its data hasn't been given to another receiver yet
 					if ((self.cloning != false) && message.data && typeof(message.data) === 'object') {
-						if (i || (ismessage && data.$handed))
+						if (count || (ismessage && data.$handed))
 							message.data = message.data instanceof Buffer ? Buffer.from(message.data) : F.TUtils.clone(message.data);
 						else if (ismessage)
 							data.$handed = true;
@@ -1329,7 +1386,7 @@ FP.load = function(data, callback) {
 				self.inc(0);
 				err && error.push(err);
 				self.clean();
-				callback && callback(err);
+				callback && callback(error.length ? error : null);
 			});
 
 		});
@@ -1343,7 +1400,7 @@ FP.rewrite = function(data, callback) {
 
 	var self = this;
 	if (self.loading) {
-		setTimeout(() => self.replace(data, callback), 200);
+		setTimeout(() => self.rewrite(data, callback), 200);
 		return self;
 	}
 
@@ -1383,7 +1440,7 @@ FP.rewrite = function(data, callback) {
 				self.inc(0);
 				err && error.push(err);
 				self.clean();
-				callback && callback(err, changes);
+				callback && callback(error.length ? error : null, changes);
 			});
 		});
 	});
@@ -1499,7 +1556,8 @@ FP._use = function(schema, callback, reinit, insert) {
 		}
 
 		self.inc(1);
-		keys.wait(function(key, next) {
+
+		const process = function(key, next) {
 
 			if (BLACKLISTID[key]) {
 				self.meta.flow[key] = schema[key];
@@ -1559,7 +1617,11 @@ FP._use = function(schema, callback, reinit, insert) {
 
 				if (JSON.stringify(fi.config) !== JSON.stringify(instance.config)) {
 					F.TUtils.extend(fi.config, instance.config);
-					fi.configure && fi.configure(fi.config);
+					try {
+						fi.configure && fi.configure(fi.config);
+					} catch (e) {
+						self.onerror.call(fi, e, 'instance_configure', key);
+					}
 					self.onreconfigure && self.onreconfigure(fi, true);
 					self.$events.configure && self.emit('configure', fi);
 					changes.updated.push(key);
@@ -1567,14 +1629,19 @@ FP._use = function(schema, callback, reinit, insert) {
 			}
 
 			next();
+		};
 
-		}, function() {
+		const done = function() {
+
+			// The FlowStream could be destroyed
+			if (!self.meta)
+				return;
 
 			if (!insert) {
 				for (let key in self.meta.flow) {
 					if (!BLACKLISTID[key]) {
 						const instance = self.meta.flow[key];
-						if (instance.ts !== ts) {
+						if (!schema[key]) {
 							instance.ready = false;
 							instance.isdestroyed = true;
 							self.ondisconnect && self.ondisconnect(instance);
@@ -1618,7 +1685,22 @@ FP._use = function(schema, callback, reinit, insert) {
 			self.$events.schema && self.emit('schema', self.meta.flow);
 			callback && callback(err.length ? err : null, changes);
 
-		});
+		};
+
+		// Existing instances are updated at once, new instances are created one by one
+		const pending = [];
+
+		for (let key of keys) {
+			if (!reinit && !BLACKLISTID[key] && self.meta.flow[key] && self.meta.components[schema[key].component])
+				process(key, NOOP);
+			else
+				pending.push(key);
+		}
+
+		if (pending.length)
+			pending.wait(process, done);
+		else
+			setImmediate(done);
 
 	} else {
 		err.push('schema', 'Flow schema is invalid.');
@@ -1707,7 +1789,7 @@ FP.initcomponent = function(key, component) {
 
 	// Due to inline data schemas
 	if (component.outputs) {
-		for (let m in component.outputs) {
+		for (let m of component.outputs) {
 			let tmp = CLONE(m);
 			instance.outputschemas[m.id] = tmp;
 			if (tmp.schema)
@@ -1793,7 +1875,7 @@ function sendmessage(instance, message, event) {
 	try {
 
 		var is = false;
-		var key = 'message_' + message.input;
+		var key = inputname(message.input);
 
 		if (instance[key]) {
 			is = true;
@@ -1846,7 +1928,7 @@ FP.trigger = function(path, data, controller, events) {
 	var inputindex = path.length === 1 ? 0 : path[1];
 
 	var schema = self.meta.flow[path[0]];
-	if (schema && schema.ready && schema.component && (schema.message || schema['message_' + inputindex])) {
+	if (schema && schema.ready && schema.component && (schema.message || schema[inputname(inputindex)])) {
 
 		var instance = self.meta.components[schema.component];
 		if (instance && instance.connected && !instance.disabled && self.$can(true, path[0], path[1])) {
@@ -1875,6 +1957,7 @@ FP.trigger = function(path, data, controller, events) {
 				message.refs = { pending: 1 };
 				message.$events = events || {};
 				message.repo = {};
+				message.vars = {};
 				message.data = data;
 				message.duration = message.ts = ts;
 				message.used = 1;
@@ -1891,7 +1974,7 @@ FP.trigger = function(path, data, controller, events) {
 			message.toid = path[0];
 			message.input = message.index = inputindex;
 			message.tocomponent = instance.id;
-			message.cache = instance.cache;
+			message.cache = schema.cache;
 			message.processed = 0;
 
 			schema.stats.input++;
