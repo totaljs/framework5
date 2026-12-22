@@ -36,7 +36,7 @@ AUTH(function($) {
 });
 
 ROUTE('SOCKET /binary/ @binary', function($) {
-	$.on('open', client => client.send(Buffer.from('hello')));
+	$.on('open', client => client.send(Buffer.from('hello'.repeat(500))));
 });
 
 ROUTE('+SOCKET /private/', function($) {});

@@ -194,7 +194,8 @@ Test.push('Proxy tunnel', function(next) {
 			check('Parallel requests', arr.every((n, i) => i % 2 ? n.body.toString('utf8') === text : n.body.equals(binary)));
 
 			res = await request('/early', { body: binary });
-			check('Response before the end of the request', res.status === 413 || res.error, info(res));
+			// The target can reset the connection, then the response is lost (also without the tunnel)
+			check('Response before the end of the request', res.status === 413 || res.status === 502 || res.error, info(res));
 
 			res = await request('/interrupted');
 			check('Interrupted response is not complete', res.interrupted, info(res));

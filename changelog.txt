@@ -141,6 +141,14 @@
 - fixed `PROXYSERVER()`: another client doesn't disconnect the current one, a client without a response to ping is replaced
 - improved binary WebSocket: `client.send(buffer, true)` sends the message without a compression
 - fixed `WEBSOCKETCLIENT()`: incomplete data from the previous connection damaged messages after reconnecting
+- improved performance of WebSocket: a message for multiple connections is prepared and compressed only once, messages smaller than 1 kB are not compressed, large messages are joined only once
+- improved memory of WebSocket: the decompression is created with the first compressed message
+- fixed WebSocket: messages sent before `client.close()` were lost with enabled compression
+- fixed WebSocket: order of compressed and uncompressed messages
+- fixed WebSocket: diacritics in the reason of closing and in `client.sendcustom()`, `PONG` returns the payload of `PING`
+- fixed WebSocket: an exception in the `message` handler repeated the same message with next received data
+- fixed `WEBSOCKETCLIENT()`: a separator of `cookies`, `options.size` is used for all messages, masked messages from the server
+- fixed `PROXYCLIENT()`: it's connected again after a longer outage of the server
 
 ========================
 0.0.20

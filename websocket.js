@@ -9,14 +9,31 @@ const SOCKET_RESPONSE_PROTOCOL_COMPRESS = 'HTTP/1.1 101 Switching Protocols\r\nU
 const SOCKET_HASH = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const SOCKET_ALLOW_VERSION = ['13'];
 const SOCKET_COMPRESS = Buffer.from([0x00, 0x00, 0xFF, 0xFF]);
-const SOCKET_COMPRESS_OPTIONS = { windowBits: F.Zlib.Z_DEFAULT_WINDOWBITS };
+const SOCKET_INFLATE_OPTIONS = { flush: F.Zlib.constants.Z_SYNC_FLUSH };
+const SOCKET_DEFLATE_OPTIONS = { finishFlush: F.Zlib.constants.Z_SYNC_FLUSH };
 
-const CONCAT = [null, null];
+// Smaller messages are sent without a compression
+const SOCKET_COMPRESS_MIN = 1024;
+
+// Bigger messages are compressed asynchronously
+const SOCKET_COMPRESS_SYNC = 1024 * 64;
+
+// Older versions of Total.js don't keep the order of compressed and uncompressed messages,
+// so this header says that the opposite side can receive both
+const SOCKET_HEADER = 'X-Total-WebSocket';
+const SOCKET_HEADER_LOWER = SOCKET_HEADER.toLowerCase();
+const SOCKET_HEADER_RESPONSE = SOCKET_HEADER + ': 2\r\n';
+
+// Types of compression: 0 - none, 1 - all messages, 2 - bigger messages only
+const COMPRESS_NONE = 0;
+const COMPRESS_ALL = 1;
+const COMPRESS_BIGGER = 2;
 
 const REG_WEBSOCKET = /websocket/i;
 const REG_WEBSOCKET_ERROR = /ECONNRESET|EHOSTUNREACH|EPIPE|is closed/i;
 const REG_EMPTYBUFFER = /\0|%00|\\u0000/g;
 const REG_EMPTYBUFFER_TEST = /\0|%00|\\u0000/;
+const REG_TOTALJS = /^total\.js/i;
 const REG_ROBOT = /search|agent|bot|crawler|spider/i;
 const REG_MOBILE = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|Tablet/i;
 
@@ -44,6 +61,11 @@ function Controller(req, socket, head) {
 	ctrl.released = false;
 	ctrl.params = {};
 	ctrl.current = {};
+	ctrl.compression = COMPRESS_NONE;
+	ctrl.deflatepending = [];
+	ctrl.deflatelock = false;
+	ctrl.inflatepending = [];
+	ctrl.inflatelock = false;
 	ctrl.masking = false;
 	ctrl.iswebsocket = true;
 	ctrl.protocol = req.connection.encrypted || req.headers['x-forwarded-ssl'] === 'on' || req.headers['x-forwarded-port'] === '443' || (req.headers['x-forwarded-proto'] || req.headers['x-forwarded-protocol']) === 'https' ? 'https' : 'http';
@@ -172,8 +194,15 @@ function websocket_onerror(e) {
 }
 
 function websocket_close() {
-	this.$controller && this.$controller.onclose();
-	this.destroy && this.destroy();
+	if (this.$controller)
+		receiveend(this.$controller, websocket_closeforce, this);
+	else
+		websocket_closeforce(this);
+}
+
+function websocket_closeforce(socket) {
+	socket.$controller && socket.$controller.onclose();
+	socket.destroy && socket.destroy();
 }
 
 Controller.prototype.destroy = function() {
@@ -210,17 +239,7 @@ Controller.prototype.onclose = function() {
 	ctrl.isclosed = true;
 	ctrl.isclosed2 = true;
 
-	if (ctrl.inflate) {
-		ctrl.inflate.removeAllListeners();
-		delete ctrl.inflate;
-		delete ctrl.inflatechunks;
-	}
-
-	if (ctrl.deflate) {
-		ctrl.deflate.removeAllListeners();
-		delete ctrl.deflate;
-		delete ctrl.deflatechunks;
-	}
+	clear(ctrl);
 
 	delete ctrl.parent.connections[ctrl.ID];
 	ctrl.parent.online--;
@@ -234,209 +253,30 @@ Controller.prototype.onclose = function() {
 Controller.prototype.ondata = function(data) {
 
 	var ctrl = this;
-	var current = ctrl.current;
 
 	// Data received after closing (e.g. due to a size limit) aren't processed
-	if (ctrl.isclosed) {
-		current.buffer = null;
-		return;
-	}
-
-	if (data) {
-		if (current.buffer) {
-			CONCAT[0] = current.buffer;
-			CONCAT[1] = data;
-			current.buffer = Buffer.concat(CONCAT);
-		} else
-			current.buffer = data;
-	}
-
-	// All complete frames are processed at once
-	while (ctrl.ondataframe());
+	if (ctrl.isclosed)
+		ctrl.current.buffer = ctrl.current.chunks = null;
+	else
+		receive(ctrl, data);
 };
 
-// Processes one frame from the buffer, it returns "true" when the buffer contains next data
-Controller.prototype.ondataframe = function() {
+Controller.prototype.onclosing = function(data) {
 
 	var ctrl = this;
-	var current = ctrl.current;
 
-	if (ctrl.isclosed || !ctrl.parse())
-		return false;
+	ctrl.closemessage = data.toString('utf8', 2);
+	ctrl.closecode = data[0] << 8 | data[1];
 
-	if (!current.final && current.type !== 0x00)
-		current.type2 = current.type;
+	if (ctrl.closemessage && ctrl.parent.encodedecode)
+		ctrl.closemessage = F.TUtils.decodeURIComponent(ctrl.closemessage);
 
-	var decompress = current.compressed && ctrl.inflate;
-
-	switch (current.type === 0x00 ? current.type2 : current.type) {
-
-		case 0x01:
-
-			// text
-			if (decompress) {
-				current.final && ctrl.parseinflate();
-			} else {
-				if (current.body) {
-					// A fragmented message can't be bigger than the limit of the route
-					if (current.body.length + current.data.length > ctrl.route.size) {
-						current.body = null;
-						current.buffer = null;
-						ctrl.close(1009, 'Message is too large');
-						return;
-					}
-					CONCAT[0] = current.body;
-					CONCAT[1] = current.data;
-					current.body = Buffer.concat(CONCAT);
-				} else
-					current.body = current.data;
-				current.final && ctrl.decode();
-			}
-			break;
-
-		case 0x02:
-
-			// binary
-			if (decompress) {
-				current.final && ctrl.parseinflate();
-			} else {
-				if (current.body) {
-					// A fragmented message can't be bigger than the limit of the route
-					if (current.body.length + current.data.length > ctrl.route.size) {
-						current.body = null;
-						current.buffer = null;
-						ctrl.close(1009, 'Message is too large');
-						return;
-					}
-					CONCAT[0] = current.body;
-					CONCAT[1] = current.data;
-					current.body = Buffer.concat(CONCAT);
-				} else
-					current.body = current.data;
-				current.final && ctrl.decode();
-			}
-			break;
-
-		case 0x08:
-
-			// close
-			if (current.data) {
-				ctrl.closemessage = current.data.slice(2).toString('utf8');
-				ctrl.closecode = current.data[0] << 8 | current.data[1];
-			}
-
-			if (ctrl.closemessage && ctrl.parent.encodedecode)
-				ctrl.closemessage = F.TUtils.decodeURIComponent(ctrl.closemessage);
-
-			ctrl.close();
-			current.buffer = null;
-			current.inflatedata = null;
-			return;
-
-		case 0x09:
-			// ping, response pong
-			ctrl.socket.write(getWebSocketFrame(0, 'PONG', 0x0A, false, ctrl.masking));
-			current.inflatedata = null;
-			break;
-
-		case 0x0a:
-			// pong
-			ctrl.latency = Date.now() - ctrl.$ping;
-			current.inflatedata = null;
-			break;
-	}
-
-	if (current.buffer) {
-		current.buffer = current.buffer.length > current.length ? current.buffer.subarray(current.length) : null;
-		return current.buffer != null;
-	}
-
-	return false;
+	ctrl.close();
 };
 
-// MIT
-// Written by Jozef Gula
-// Optimized by Peter Sirka
-Controller.prototype.parse = function() {
+Controller.prototype.decode = function(data) {
 
 	var ctrl = this;
-	var current = ctrl.current;
-
-	// Fixed a problem with parsing of long messages, the code bellow 0x80 still returns 0 when the message is longer
-	// if (!current.buffer || current.buffer.length <= 2 || ((current.buffer[0] & 0x80) >> 7) !== 1)
-	if (!current.buffer || current.buffer.length < 2)
-		return;
-
-	// WebSocket - Opcode
-	current.type = current.buffer[0] & 0x0f;
-
-	// Compression
-	// Only the first frame of a message contains the flag (not continuation and control frames)
-	if (current.type === 0x01 || current.type === 0x02)
-		current.compressed = (current.buffer[0] & 0x40) === 0x40;
-
-	// is final message?
-	current.final = ((current.buffer[0] & 0x80) >> 7) === 0x01;
-
-	// does frame contain mask?
-	current.isMask = ((current.buffer[1] & 0xfe) >> 7) === 0x01;
-
-	// data length
-	var length = getMessageLength(current.buffer, F.isLE);
-	// index for data
-
-	// The header of the frame is not complete
-	if (length < 0)
-		return;
-
-	var index = current.buffer[1] & 0x7f;
-	index = ((index === 126) ? 4 : (index === 127 ? 10 : 2)) + (current.isMask ? 4 : 0);
-
-	// total message length (data + header)
-	var mlength = index + length;
-
-	if (mlength > ctrl.route.size) {
-		ctrl.close(1009, 'Frame is too large');
-		return;
-	}
-
-	// Check length of data
-	if (current.buffer.length < mlength)
-		return;
-
-	current.length = mlength;
-
-	// Not Ping & Pong
-	if (current.type !== 0x09 && current.type !== 0x0A) {
-
-		// Control frames (close) are never compressed
-		if (current.compressed && ctrl.inflate && current.type < 0x08) {
-
-			var buf = getFrameData(current.buffer, index, length, current.isMask);
-
-			// Compressed fragments of a message can't be bigger than the limit of the route
-			ctrl.inflatesize = current.type === 0x00 ? (ctrl.inflatesize + length) : length;
-
-			if (ctrl.inflatesize > ctrl.route.size) {
-				ctrl.close(1009, 'Message is too large');
-				return;
-			}
-
-			// Does the buffer continue?
-			buf.$continue = current.final === false;
-			ctrl.inflatepending.push(buf);
-
-		} else
-			current.data = getFrameData(current.buffer, index, length, current.isMask);
-	}
-
-	return true;
-};
-
-Controller.prototype.decode = function() {
-
-	var ctrl = this;
-	var data = ctrl.current.body;
 	var size = data.length;
 
 	F.stats.performance.message++;
@@ -488,61 +328,6 @@ Controller.prototype.decode = function() {
 			ctrl.parent.$events.message && ctrl.parent.emit('message', ctrl, data, size);
 			break;
 	}
-
-	ctrl.current.body = null;
-};
-
-Controller.prototype.parseinflate = function() {
-
-	var ctrl = this;
-
-	if (ctrl.inflatelock)
-		return;
-
-	var buf = ctrl.inflatepending.shift();
-	if (buf) {
-		ctrl.inflatechunks = [];
-		ctrl.inflatechunkslength = 0;
-		ctrl.inflatelock = true;
-
-		try {
-			ctrl.inflate.write(buf);
-		} catch (e) {
-			// invalid block
-			ctrl.onerror(e);
-			return;
-		}
-
-		if (!buf.$continue)
-			ctrl.inflate.write(Buffer.from(SOCKET_COMPRESS));
-
-		ctrl.inflate.flush(function() {
-
-			if (!ctrl.inflatechunks)
-				return;
-
-			var data = concat(ctrl.inflatechunks, ctrl.inflatechunkslength);
-
-			ctrl.inflatechunks = null;
-			ctrl.inflatelock = false;
-
-			if ((data.length + (ctrl.current.body ? ctrl.current.body.length : 0)) > ctrl.route.size) {
-				ctrl.current.body = null;
-				ctrl.close(1009, 'Message is too large');
-				return;
-			}
-
-			if (ctrl.current.body) {
-				CONCAT[0] = ctrl.current.body;
-				CONCAT[1] = data;
-				ctrl.current.body = Buffer.concat(CONCAT);
-			} else
-				ctrl.current.body = data;
-
-			!buf.$continue && ctrl.decode();
-			ctrl.parseinflate();
-		});
-	}
 };
 
 // "raw" for binary connections sends the message without a compression
@@ -565,61 +350,23 @@ Controller.prototype.send = function(message, raw, replacer) {
 		if (ctrl.parent.encodedecode === true && data)
 			data = encodeURIComponent(data);
 
-		if (ctrl.deflate) {
-			buffer = Buffer.from(data, 'utf8');
-			ctrl.deflatepending.push(buffer);
-			ctrl.senddeflate();
-		} else {
-			buffer = Buffer.from(data, 'utf8');
-			ctrl.socket.write(getWebSocketFrame(0, buffer, 0x01, false, ctrl.masking));
-		}
+		buffer = Buffer.from(data, 'utf8');
+		send(ctrl, new Message(buffer, 0x01, ctrl.compression));
 
 	} else if (message) {
-		buffer = message;
-		if (ctrl.deflate && !raw) {
-			ctrl.deflatepending.push(message);
-			ctrl.senddeflate();
-		} else
-			ctrl.socket.write(getWebSocketFrame(0, message, 0x02, false, ctrl.masking));
+		try {
+			buffer = message instanceof Buffer ? message : Buffer.from(message);
+		} catch (e) {
+			// invalid data
+			ctrl.onerror(e);
+			return;
+		}
+		send(ctrl, new Message(buffer, 0x02, raw ? COMPRESS_NONE : ctrl.compression));
 	}
 
 	if (buffer)
 		F.stats.performance.upload += buffer.length / 1024 / 1024;
 
-};
-
-Controller.prototype.senddeflate = function() {
-
-	var ctrl = this;
-
-	if (ctrl.deflatelock)
-		return;
-
-	var buf = ctrl.deflatepending.shift();
-	if (buf) {
-		ctrl.deflatechunks = [];
-		ctrl.deflatechunkslength = 0;
-		ctrl.deflatelock = true;
-
-		try {
-			ctrl.deflate.write(buf);
-		} catch (e) {
-			// invalid block
-			ctrl.onerror(e);
-			return;
-		}
-
-		ctrl.deflate.flush(function() {
-			if (ctrl.deflatechunks) {
-				var data = concat(ctrl.deflatechunks, ctrl.deflatechunkslength);
-				data = data.slice(0, data.length - 4);
-				ctrl.deflatelock = false;
-				ctrl.deflatechunks = null;
-				ctrl.socket.write(getWebSocketFrame(0, data, ctrl.datatype === 'binary' ? 0x02 : 0x01, true, ctrl.masking));
-				ctrl.senddeflate();
-			}
-		});
-	}
 };
 
 Controller.prototype.ping = function(ts) {
@@ -649,8 +396,7 @@ function websocketclientdestroy(ctrl) {
 }
 
 function websocketclientsendfin(ctrl) {
-	ctrl.socket.end(getWebSocketFrame(ctrl.closecode, ctrl.closemessage, 0x08, false, ctrl.masking));
-	setImmediate(websocketclientdestroy, ctrl);
+	sendend(ctrl, ctrl.closecode, ctrl.closemessage, () => setImmediate(websocketclientdestroy, ctrl));
 }
 
 Controller.prototype.close = function(code, message) {
@@ -695,14 +441,399 @@ Controller.prototype.sign = function(ctrl) {
 	return sha1.digest('base64');
 };
 
-function concat(buffers, length) {
-	var buffer = Buffer.alloc(length);
-	var offset = 0;
-	for (var i = 0, n = buffers.length; i < n; i++) {
-		buffers[i].copy(buffer, offset);
-		offset += buffers[i].length;
+// The message can be shared between multiple connections, so it's compressed only once
+function Message(data, type, compression) {
+	var t = this;
+	t.data = data;
+	t.type = type;
+	t.compress = compression === COMPRESS_ALL ? data.length > 0 : compression === COMPRESS_BIGGER ? data.length >= SOCKET_COMPRESS_MIN : false;
+	t.force = compression === COMPRESS_ALL;
+	t.compressed = false;
+	t.frame = null;
+	t.callbacks = null;
+}
+
+Message.prototype.done = function(err, data) {
+
+	var t = this;
+
+	// Removes the last 4 bytes: 00 00 FF FF
+	if (!err && data.length > 4 && (t.force || data.length - 4 < t.data.length)) {
+		t.data = data.subarray(0, data.length - 4);
+		t.compressed = true;
 	}
-	return buffer;
+
+	t.compress = false;
+};
+
+// Returns "true" if the message is ready to send, otherwise the callback is executed later
+Message.prototype.prepare = function(callback) {
+
+	var t = this;
+
+	if (!t.compress)
+		return true;
+
+	if (t.data.length <= SOCKET_COMPRESS_SYNC) {
+		t.done(null, F.Zlib.deflateRawSync(t.data, SOCKET_DEFLATE_OPTIONS));
+		return true;
+	}
+
+	if (t.callbacks) {
+		t.callbacks.push(callback);
+		return false;
+	}
+
+	t.callbacks = [callback];
+
+	F.Zlib.deflateRaw(t.data, SOCKET_DEFLATE_OPTIONS, function(err, data) {
+		var callbacks = t.callbacks;
+		t.callbacks = null;
+		t.done(err, data);
+		for (var fn of callbacks)
+			fn();
+	});
+
+	return false;
+};
+
+Message.prototype.write = function(ctrl) {
+	var t = this;
+	if (ctrl.masking || (ctrl.options && ctrl.options.masking)) {
+		ctrl.socket.write(getWebSocketFrame(0, t.data, t.type, t.compressed, true));
+	} else {
+		if (!t.frame)
+			t.frame = getWebSocketFrame(0, t.data, t.type, t.compressed);
+		ctrl.socket.write(t.frame);
+	}
+};
+
+// Sends the message, the order of messages is always kept
+function send(ctrl, message) {
+	ctrl.deflatepending.push(message);
+	!ctrl.deflatelock && sendnext(ctrl);
+}
+
+function sendnext(ctrl) {
+
+	var socket = ctrl.socket;
+	var pending = ctrl.deflatepending;
+
+	while (pending.length) {
+
+		var is = pending[0].prepare(function() {
+			// The client could be reconnected
+			if (ctrl.socket === socket && ctrl.deflatepending === pending) {
+				ctrl.deflatelock = false;
+				sendnext(ctrl);
+			}
+		});
+
+		if (!is) {
+			ctrl.deflatelock = true;
+			return;
+		}
+
+		pending.shift().write(ctrl);
+	}
+
+	if (ctrl.deflateend) {
+		var fn = ctrl.deflateend;
+		ctrl.deflateend = null;
+		fn();
+	}
+}
+
+// Closes the connection after sending of all pending messages
+function sendend(ctrl, code, message, callback) {
+
+	var end = function() {
+		ctrl.socket && ctrl.socket.end(getWebSocketFrame(code, message, 0x08, false, ctrl.masking || (ctrl.options && ctrl.options.masking)));
+		callback && callback();
+	};
+
+	if (ctrl.deflatelock)
+		ctrl.deflateend = end;
+	else
+		end();
+}
+
+// Releases sources of the closed connection
+function clear(ctrl) {
+
+	var fn = ctrl.deflateend;
+
+	ctrl.inflatepending = [];
+	ctrl.inflatelock = false;
+	ctrl.inflateend = null;
+	ctrl.deflatepending = [];
+	ctrl.deflatelock = false;
+	ctrl.deflateend = null;
+
+	if (ctrl.inflate) {
+		ctrl.inflate.removeAllListeners();
+		ctrl.inflate.on('error', NOOP);
+		ctrl.inflate.close();
+		ctrl.inflate = null;
+	}
+
+	fn && fn();
+}
+
+// Processes received data
+function receive(ctrl, data) {
+
+	var current = ctrl.current;
+
+	if (data) {
+		if (current.buffer) {
+
+			if (current.chunks) {
+				current.chunks.push(data);
+				current.size += data.length;
+			} else {
+				current.chunks = [current.buffer, data];
+				current.size = current.buffer.length + data.length;
+			}
+
+			// Waits for the entire frame, chunks are joined only once
+			if (current.size < current.need)
+				return;
+
+			current.buffer = Buffer.concat(current.chunks, current.size);
+			current.chunks = null;
+
+		} else
+			current.buffer = data;
+	}
+
+	// All complete frames are processed at once
+	while (!ctrl.isclosed && ctrl.current === current && current.buffer && receiveframe(ctrl, current));
+}
+
+// MIT
+// Written by Jozef Gula
+// Optimized by Peter Sirka
+// Processes one frame from the buffer, it returns "true" if the frame was complete
+function receiveframe(ctrl, current) {
+
+	var buffer = current.buffer;
+
+	current.need = 0;
+
+	if (buffer.length < 2)
+		return false;
+
+	// WebSocket - Opcode
+	var type = buffer[0] & 0x0f;
+	var final = (buffer[0] & 0x80) === 0x80;
+	var masked = (buffer[1] & 0x80) === 0x80;
+	var length = getMessageLength(buffer);
+
+	// The header of the frame is not complete
+	if (length < 0)
+		return false;
+
+	var index = buffer[1] & 0x7f;
+	index = (index === 126 ? 4 : index === 127 ? 10 : 2) + (masked ? 4 : 0);
+
+	// total message length (data + header)
+	var mlength = index + length;
+
+	if (mlength === Infinity || (ctrl.maxsize && mlength > ctrl.maxsize)) {
+		receivefail(ctrl, 'Frame is too large');
+		return false;
+	}
+
+	if (buffer.length < mlength) {
+		current.need = mlength;
+		return false;
+	}
+
+	var data = getFrameData(buffer, index, length, masked);
+
+	// The frame is removed before processing, an error in the handler can't process it again
+	current.buffer = buffer.length > mlength ? buffer.subarray(mlength) : null;
+
+	switch (type) {
+
+		case 0x01: // text
+		case 0x02: // binary
+
+			// Compression
+			// Only the first frame of a message contains the flag (not continuation and control frames)
+			current.compressed = (buffer[0] & 0x40) === 0x40 && ctrl.compression !== COMPRESS_NONE;
+			current.framesize = 0;
+			current.started = !final;
+			receivedata(ctrl, data, current.compressed, final);
+			break;
+
+		case 0x00: // continuation
+			if (current.started) {
+				current.started = !final;
+				receivedata(ctrl, data, current.compressed, final);
+			}
+			break;
+
+		case 0x08:
+			// close, previous messages can be still decompressed
+			receiveend(ctrl, () => ctrl.onclosing(data));
+			return false;
+
+		case 0x09:
+			// ping, response pong
+			ctrl.socket.write(getWebSocketFrame(0, data, 0x0A, false, ctrl.masking || (ctrl.options && ctrl.options.masking)));
+			break;
+
+		case 0x0a:
+			// pong
+			if (ctrl.timeout) {
+				clearTimeout(ctrl.timeout);
+				ctrl.timeout = null;
+			}
+			ctrl.latency = Date.now() - ctrl.$ping;
+			break;
+	}
+
+	return true;
+}
+
+function receivedata(ctrl, data, compressed, final) {
+
+	var current = ctrl.current;
+
+	// Compressed fragments of a message can't be bigger than the limit
+	if (compressed) {
+		current.framesize += data.length;
+		if (ctrl.maxsize && current.framesize > ctrl.maxsize) {
+			receivefail(ctrl, 'Message is too large');
+			return;
+		}
+	}
+
+	// The order of messages is always kept
+	if (compressed || ctrl.inflatelock || ctrl.inflatepending.length) {
+		ctrl.inflatepending.push({ data: data, compressed: compressed, final: final });
+		!ctrl.inflatelock && receivenext(ctrl);
+	} else
+		receivebody(ctrl, data, final);
+}
+
+function receivenext(ctrl) {
+
+	while (!ctrl.inflatelock) {
+
+		var item = ctrl.inflatepending.shift();
+		if (!item) {
+			var fn = ctrl.inflateend;
+			if (fn) {
+				ctrl.inflateend = null;
+				fn();
+			}
+			return;
+		}
+
+		if (item.compressed)
+			receiveinflate(ctrl, item);
+		else
+			receivebody(ctrl, item.data, item.final);
+	}
+}
+
+function receiveinflate(ctrl, item) {
+
+	var inflate = ctrl.inflate;
+
+	// It's created with the first compressed message, because it allocates a lot of memory
+	if (!inflate) {
+		inflate = ctrl.inflate = F.Zlib.createInflateRaw(SOCKET_INFLATE_OPTIONS);
+		inflate.on('error', () => ctrl.inflate === inflate && receivefail(ctrl, 'Invalid data', 1003));
+		inflate.on('data', function(data) {
+			// The size is checked continuously, a small compressed frame can contain a lot of data
+			ctrl.inflate === inflate && receivechunk(ctrl, data);
+		});
+	}
+
+	ctrl.inflatelock = true;
+	inflate.write(item.final ? Buffer.concat([item.data, SOCKET_COMPRESS]) : item.data, function(err) {
+		if (!err && ctrl.inflate === inflate) {
+			ctrl.inflatelock = false;
+			item.final && receivemessage(ctrl);
+			receivenext(ctrl);
+		}
+	});
+}
+
+// Adds a part of the message
+function receivechunk(ctrl, data) {
+
+	var current = ctrl.current;
+	var size = (current.bodysize || 0) + data.length;
+
+	if (ctrl.maxsize && size > ctrl.maxsize) {
+		receivefail(ctrl, 'Message is too large');
+		return false;
+	}
+
+	if (data.length) {
+		if (!current.body)
+			current.body = [];
+		current.body.push(data);
+		current.bodysize = size;
+	}
+
+	return true;
+}
+
+function receivebody(ctrl, data, final) {
+	receivechunk(ctrl, data) && final && receivemessage(ctrl);
+}
+
+function receivemessage(ctrl) {
+	var current = ctrl.current;
+	var body = current.body;
+	var data = body ? (body.length === 1 ? body[0] : Buffer.concat(body, current.bodysize)) : Buffer.alloc(0);
+	current.body = null;
+	current.bodysize = 0;
+	ctrl.decode(data);
+}
+
+// Executes the callback after processing of all received messages
+function receiveend(ctrl, callback, arg) {
+	if (ctrl.inflatelock) {
+		var prev = ctrl.inflateend;
+		ctrl.inflateend = function() {
+			prev && prev();
+			callback(arg);
+		};
+	} else
+		callback(arg);
+}
+
+// Received data are not valid
+function receivefail(ctrl, message, code) {
+
+	var current = ctrl.current;
+	var inflate = ctrl.inflate;
+	var fn = ctrl.inflateend;
+
+	current.buffer = null;
+	current.chunks = null;
+	current.body = null;
+	current.bodysize = 0;
+	ctrl.inflatepending = [];
+	ctrl.inflatelock = false;
+	ctrl.inflateend = null;
+	ctrl.inflate = null;
+
+	if (inflate) {
+		inflate.removeAllListeners('data');
+		inflate.destroy();
+	}
+
+	// The client can be reconnected after invalid data
+	ctrl.close(code || 1009, code && ctrl.iswsclient ? true : message);
+	fn && fn();
 }
 
 function WebSocket(url, route, params) {
@@ -743,6 +874,7 @@ WebSocket.prototype.send = function(message, comparer, replacer, params) {
 
 	let raw = false;
 	let data = null;
+	let shared = null;
 
 	for (let key in self.connections) {
 		let ctrl = self.connections[key];
@@ -757,7 +889,23 @@ WebSocket.prototype.send = function(message, comparer, replacer, params) {
 		if (comparer && !comparer(ctrl, message, params))
 			continue;
 
-		ctrl.send(data, raw);
+		// The same message is prepared only once
+		let buffer = ctrl.isclosed || self.encodedecode === true || self.encryptdecrypt || !data ? null : ctrl.datatype === 'json' ? (raw ? data : null) : ctrl.datatype === 'binary' && data instanceof Buffer ? data : null;
+
+		if (buffer) {
+			let key = ctrl.datatype + ctrl.compression;
+			if (!shared)
+				shared = {};
+			let msg = shared[key];
+			if (!msg) {
+				msg = shared[key] = new Message(typeof(buffer) === 'string' ? Buffer.from(buffer, 'utf8') : buffer, ctrl.datatype === 'binary' ? 0x02 : 0x01, ctrl.compression);
+				msg.size = msg.data.length / 1024 / 1024;
+			}
+			F.stats.performance.upload += msg.size;
+			send(ctrl, msg);
+		} else
+			ctrl.send(data, raw);
+
 		F.stats.response.websocket++;
 	}
 
@@ -951,41 +1099,19 @@ function middleware(ctrl) {
 
 function prepare(ctrl) {
 
-	ctrl.ondata2 = () => ctrl.ondata();
-
 	var compress = (F.config.$wscompress && ctrl.headers['sec-websocket-extensions'] || '').indexOf('permessage-deflate') !== -1;
 	var header = ctrl.route.protocols && ctrl.route.protocols.length ? (compress ? SOCKET_RESPONSE_PROTOCOL_COMPRESS : SOCKET_RESPONSE_PROTOCOL).format(ctrl.sign(ctrl), ctrl.route.protocols.join(', ')) : (compress ? SOCKET_RESPONSE_COMPRESS : SOCKET_RESPONSE).format(ctrl.sign(ctrl));
 
+	// Adds the header before the last empty line
+	if (ctrl.headers[SOCKET_HEADER_LOWER])
+		header = header.substring(0, header.length - 2) + SOCKET_HEADER_RESPONSE + '\r\n';
+
 	ctrl.socket.write(Buffer.from(header, 'binary'));
 	ctrl.ready = true;
+	ctrl.maxsize = ctrl.route.size;
 
-	if (compress) {
-		ctrl.inflatepending = [];
-		ctrl.inflatelock = false;
-		ctrl.inflatesize = 0;
-		ctrl.inflatemax = ctrl.route.size;
-		ctrl.inflate = F.Zlib.createInflateRaw(SOCKET_COMPRESS_OPTIONS);
-		ctrl.inflate.$controller = ctrl;
-		ctrl.inflate.on('error', function() {
-			if (!ctrl.$uerror) {
-				ctrl.$uerror = true;
-				ctrl.close(1003, 'Invalid data');
-			}
-		});
-
-		ctrl.inflate.on('data', inflate);
-		ctrl.deflatepending = [];
-		ctrl.deflatelock = false;
-		ctrl.deflate = F.Zlib.createDeflateRaw(SOCKET_COMPRESS_OPTIONS);
-		ctrl.deflate.$controller = ctrl;
-		ctrl.deflate.on('error', function() {
-			if (!ctrl.$uerror) {
-				ctrl.$uerror = true;
-				ctrl.close(1003, 'Invalid data');
-			}
-		});
-		ctrl.deflate.on('data', deflate);
-	}
+	if (compress)
+		ctrl.compression = ctrl.headers[SOCKET_HEADER_LOWER] || !REG_TOTALJS.test(ctrl.headers['user-agent'] || '') ? COMPRESS_BIGGER : COMPRESS_ALL;
 
 	if (WSCLIENTSID++ > 999999999)
 		WSCLIENTSID = 1;
@@ -1016,35 +1142,6 @@ function upgradecontinue(ctrl, websocket) {
 	ctrl.upgrade(websocket);
 }
 
-function inflate(data) {
-	var ctrl = this.$controller;
-	if (ctrl && ctrl.inflatechunks) {
-
-		ctrl.inflatechunkslength += data.length;
-
-		// The size is checked continuously, a small compressed frame can contain a lot of data
-		if (ctrl.inflatemax && (ctrl.inflatechunkslength + (ctrl.current.body ? ctrl.current.body.length : 0)) > ctrl.inflatemax) {
-			ctrl.inflatechunks = null;
-			ctrl.inflatepending.length = 0;
-			ctrl.current.body = null;
-			this.removeAllListeners('data');
-			this.destroy();
-			ctrl.close(1009, 'Message is too large');
-			return;
-		}
-
-		ctrl.inflatechunks.push(data);
-	}
-}
-
-function deflate(data) {
-	var ctrl = this.$controller;
-	if (ctrl && ctrl.deflatechunks) {
-		ctrl.deflatechunks.push(data);
-		ctrl.deflatechunkslength += data.length;
-	}
-}
-
 function execute(ctrl) {
 
 	for (let param of ctrl.route.params) {
@@ -1068,88 +1165,50 @@ function execute(ctrl) {
 
 // MIT
 // Written by Jozef Gula <gula.jozef@gmail.com>
+// Optimized by Peter Sirka
 function getWebSocketFrame(code, message, type, compress, mask) {
 
-	if (mask)
-		mask = ((Math.random() * 214748364) >> 0) + 1;
-
-	var messageBuffer = getWebSocketFrameMessageBytes(code, message);
-	var lengthBuffer = getWebSocketFrameLengthBytes(messageBuffer.length);
-	var lengthMask = mask ? 4 : 0;
-	var frameBuffer = Buffer.alloc(1 + lengthBuffer.length + messageBuffer.length + lengthMask);
-
-	frameBuffer[0] = 0x80 | type;
-
-	if (compress)
-		frameBuffer[0] |= 0x40;
-
-	lengthBuffer.copy(frameBuffer, 1, 0, lengthBuffer.length);
-
-	if (mask) {
-		var offset = lengthBuffer.length + 1;
-		frameBuffer[1] |= 0x80;
-		frameBuffer.writeInt32BE(mask, offset);
-		for (var i = 0; i < messageBuffer.length; i++)
-			messageBuffer[i] = messageBuffer[i] ^ frameBuffer[offset + (i % 4)];
-	}
-
-	messageBuffer.copy(frameBuffer, lengthBuffer.length + 1 + lengthMask, 0, messageBuffer.length);
-	return frameBuffer;
-}
-
-// MIT
-// Written by Jozef Gula <gula.jozef@gmail.com>
-function getWebSocketFrameMessageBytes(code, message) {
+	if (!(message instanceof Buffer))
+		message = Buffer.from(message || '', 'utf8');
 
 	var index = code ? 2 : 0;
-	var binary = message instanceof Int8Array || message instanceof Buffer;
-	var length = message.length;
+	var length = message.length + index;
+	var offset = length < 126 ? 2 : length < 65536 ? 4 : 10;
+	var frame = Buffer.allocUnsafe(offset + (mask ? 4 : 0) + length);
 
-	var messageBuffer = Buffer.alloc(length + index);
+	frame[0] = 0x80 | type;
 
-	for (var i = 0; i < length; i++)
-		messageBuffer[i + index] = binary ? message[i] : message.charCodeAt(i);
+	if (compress)
+		frame[0] |= 0x40;
 
-	if (code) {
-		messageBuffer[0] = code >> 8;
-		messageBuffer[1] = code;
+	if (offset === 2)
+		frame[1] = length;
+	else if (offset === 4) {
+		frame[1] = 126;
+		frame.writeUInt16BE(length, 2);
+	} else {
+		frame[1] = 127;
+		frame.writeUInt32BE(Math.floor(length / 4294967296), 2);
+		frame.writeUInt32BE(length % 4294967296, 6);
 	}
 
-	return messageBuffer;
-}
-
-// MIT
-// Written by Jozef Gula <gula.jozef@gmail.com>
-function getWebSocketFrameLengthBytes(length) {
-	var lengthBuffer = null;
-
-	if (length <= 125) {
-		lengthBuffer = Buffer.alloc(1);
-		lengthBuffer[0] = length;
-		return lengthBuffer;
+	if (mask) {
+		frame[1] |= 0x80;
+		F.Crypto.randomFillSync(frame, offset, 4);
+		offset += 4;
 	}
 
-	if (length <= 65535) {
-		lengthBuffer = Buffer.alloc(3);
-		lengthBuffer[0] = 126;
-		lengthBuffer[1] = (length >> 8) & 255;
-		lengthBuffer[2] = (length) & 255;
-		return lengthBuffer;
+	if (code)
+		frame.writeUInt16BE(code, offset);
+
+	message.copy(frame, offset + index);
+
+	if (mask) {
+		for (var i = 0; i < length; i++)
+			frame[offset + i] ^= frame[offset - 4 + (i & 3)];
 	}
 
-	lengthBuffer = Buffer.alloc(9);
-
-	lengthBuffer[0] = 127;
-	lengthBuffer[1] = 0x00;
-	lengthBuffer[2] = 0x00;
-	lengthBuffer[3] = 0x00;
-	lengthBuffer[4] = 0x00;
-	lengthBuffer[5] = (length >> 24) & 255;
-	lengthBuffer[6] = (length >> 16) & 255;
-	lengthBuffer[7] = (length >> 8) & 255;
-	lengthBuffer[8] = (length) & 255;
-
-	return lengthBuffer;
+	return frame;
 }
 
 // Copies data of the frame and removes the mask
@@ -1296,13 +1355,17 @@ function WebSocketClient() {
 	t.pending = [];
 	t.reconnect = 0;
 	t.closed = true;
+	t.compression = COMPRESS_NONE;
+	t.deflatepending = [];
+	t.deflatelock = false;
+	t.inflatepending = [];
+	t.inflatelock = false;
 
 	// type: json, text, binary
 	t.headers = {};
 	t.options = { type: 'json', size: 0, masking: false, compress: true, reconnect: 3000, encodedecode: false, encryptdecrypt: false, rejectunauthorized: false, timeout: 30000 }; // key: Buffer, cert: Buffer, dhparam: Buffer
 	t.cookies = {};
 
-	t.ondata2 = () => t.ondata();
 	F.TUtils.EventEmitter2.extend(t);
 }
 
@@ -1349,6 +1412,7 @@ WebSocketClient.prototype.connectforce = function(self, url, protocol, origin) {
 	if (origin)
 		options.headers['Sec-WebSocket-Origin'] = origin;
 
+	options.headers[SOCKET_HEADER] = '2';
 	options.headers.Connection = 'Upgrade';
 	options.headers.Upgrade = 'websocket';
 
@@ -1376,7 +1440,7 @@ WebSocketClient.prototype.connectforce = function(self, url, protocol, origin) {
 	for (let key in self.cookies)
 		tmp.push(key + '=' + self.cookies[key]);
 
-	options.headers.Cookie = tmp.join(', ');
+	options.headers.Cookie = tmp.join('; ');
 
 	F.stats.performance.online++;
 	self.req = (secured ? F.Https : F.Http).get(options);
@@ -1435,22 +1499,8 @@ WebSocketClient.prototype.connectforce = function(self, url, protocol, origin) {
 		self.socket.on('close', wsclient_close);
 		self.socket.on('end', wsclient_close);
 
-		if (compress) {
-			self.inflatepending = [];
-			self.inflatelock = false;
-			self.inflatesize = 0;
-			self.inflatemax = self.options.size;
-			self.inflate = F.Zlib.createInflateRaw(SOCKET_COMPRESS_OPTIONS);
-			self.inflate.$controller = self;
-			self.inflate.on('error', F.error());
-			self.inflate.on('data', inflate);
-			self.deflatepending = [];
-			self.deflatelock = false;
-			self.deflate = F.Zlib.createDeflateRaw(SOCKET_COMPRESS_OPTIONS);
-			self.deflate.$controller = self;
-			self.deflate.on('error', F.error());
-			self.deflate.on('data', deflate);
-		}
+		self.maxsize = self.options.size;
+		self.compression = compress ? (response.headers[SOCKET_HEADER_LOWER] ? COMPRESS_BIGGER : COMPRESS_ALL) : COMPRESS_NONE;
 
 		self.$events.open && self.emit('open');
 		head && head.length && self.ondata(head);
@@ -1478,214 +1528,26 @@ WebSocketClient.prototype.ondata = function(data) {
 	if (data)
 		F.stats.performance.download += data.length / 1024 / 1024;
 
-	var current = self.current;
-	if (data) {
-		if (current.buffer) {
-			CONCAT[0] = current.buffer;
-			CONCAT[1] = data;
-			current.buffer = Buffer.concat(CONCAT);
-		} else
-			current.buffer = data;
-	}
-
-	// All complete frames are processed at once
-	while (self.ondataframe());
+	receive(self, data);
 };
 
-// Processes one frame from the buffer, it returns "true" when the buffer contains next data
-WebSocketClient.prototype.ondataframe = function() {
+WebSocketClient.prototype.onclosing = function(data) {
 
 	var self = this;
-	var current = self.current;
 
-	if (self.isclosed || !current || !self.parse())
-		return false;
+	self.closemessage = data.toString('utf8', 2);
+	self.closecode = data[0] << 8 | data[1];
 
-	if (!current.final && current.type !== 0x00)
-		current.type2 = current.type;
+	if (self.closemessage && self.options.encodedecode)
+		self.closemessage = F.TUtils.decodeURIComponent(self.closemessage);
 
-	var decompress = current.compressed && self.inflate;
-
-	switch (current.type === 0x00 ? current.type2 : current.type) {
-		case 0x01:
-			// text
-			if (decompress) {
-				current.final && self.parseinflate();
-			} else {
-				if (current.body) {
-					// A fragmented message can't be bigger than "options.size"
-					if (self.options.size && (current.body.length + current.data.length) > self.options.size) {
-						current.body = null;
-						current.buffer = null;
-						self.close(1009, 'Message is too large');
-						return;
-					}
-					CONCAT[0] = current.body;
-					CONCAT[1] = current.data;
-					current.body = Buffer.concat(CONCAT);
-				} else
-					current.body = current.data;
-				current.final && self.decode();
-			}
-
-			break;
-
-		case 0x02:
-
-			// binary
-			if (decompress) {
-				current.final && self.parseinflate();
-			} else {
-				if (current.body) {
-					// A fragmented message can't be bigger than "options.size"
-					if (self.options.size && (current.body.length + current.data.length) > self.options.size) {
-						current.body = null;
-						current.buffer = null;
-						self.close(1009, 'Message is too large');
-						return;
-					}
-					CONCAT[0] = current.body;
-					CONCAT[1] = current.data;
-					current.body = Buffer.concat(CONCAT);
-				} else
-					current.body = current.data;
-				current.final && self.decode();
-			}
-
-			break;
-
-		case 0x08:
-			// close
-			self.closemessage = current.data.slice(2).toString('utf8');
-			self.closecode = current.data[0] << 8 | current.data[1];
-			if (self.closemessage && self.options.encodedecode)
-				self.closemessage = F.TUtils.decodeURIComponent(self.closemessage);
-			self.$api && wsclient_closecallbacks(self, self.closecode);
-			wsclient_closeforce(self);
-			break;
-
-		case 0x09:
-			// ping, response pong
-			self.socket.write(getWebSocketFrame(0, 'PONG', 0x0A, false, self.options.masking));
-			current.inflatedata = null;
-			break;
-
-		case 0x0a:
-			// pong
-			self.timeout && clearTimeout(self.timeout);
-			self.timeout = null;
-			self.latency = Date.now() - self.$ping;
-			current.inflatedata = null;
-			break;
-	}
-
-	if (current.buffer) {
-		current.buffer = current.buffer.length > current.length ? current.buffer.subarray(current.length) : null;
-		return current.buffer != null && !self.closed;
-	}
-
-	return false;
+	self.$api && wsclient_closecallbacks(self, self.closecode);
+	wsclient_closeforce(self);
 };
 
-// MIT
-// Written by Jozef Gula
-// Optimized by Peter Sirka
-WebSocketClient.prototype.parse = function() {
+WebSocketClient.prototype.decode = function(data) {
 
 	var self = this;
-	var current = self.current;
-
-	// Fixed a problem with parsing of long messages, the code bellow 0x80 still returns 0 when the message is longer
-	// if (!current.buffer || current.buffer.length <= 2 || ((current.buffer[0] & 0x80) >> 7) !== 1)
-	if (!current.buffer || current.buffer.length < 2)
-		return;
-
-	// WebSocket - Opcode
-	current.type = current.buffer[0] & 0x0f;
-
-	// Only the first frame of a message contains the flag (not continuation and control frames)
-	if (current.type === 0x01 || current.type === 0x02)
-		current.compressed = (current.buffer[0] & 0x40) === 0x40;
-
-	// is final message?
-	current.final = ((current.buffer[0] & 0x80) >> 7) === 0x01;
-
-	// does frame contain mask?
-	current.isMask = ((current.buffer[1] & 0xfe) >> 7) === 0x01;
-
-	// data length
-	var length = getMessageLength(current.buffer, F.isLE);
-	// index for data
-
-	// The header of the frame is not complete
-	if (length < 0)
-		return;
-
-	var index = current.buffer[1] & 0x7f;
-	index = ((index === 126) ? 4 : (index === 127 ? 10 : 2)) + (current.isMask ? 4 : 0);
-
-	// total message length (data + header)
-	var mlength = index + length;
-
-	if (mlength === Infinity || (self.options.length && mlength > self.options.length)) {
-		self.close('Frame is too large', 1009);
-		return;
-	}
-
-	// Check length of data
-	if (current.buffer.length < mlength)
-		return;
-
-	current.length = mlength;
-
-	// Not Ping & Pong
-	if (current.type !== 0x09 && current.type !== 0x0A) {
-
-		// Control frames (close) are never compressed
-		if (current.compressed && self.inflate && current.type < 0x08) {
-
-			var buf = getFrameData(current.buffer, index, length, current.isMask);
-
-			// Compressed fragments of a message can't be bigger than "options.size"
-			self.inflatesize = current.type === 0x00 ? (self.inflatesize + length) : length;
-
-			if (self.options.size && self.inflatesize > self.options.size) {
-				self.close(1009, 'Message is too large');
-				return;
-			}
-
-			// Does the buffer continue?
-			buf.$continue = current.final === false;
-			self.inflatepending.push(buf);
-		} else {
-			// The mask is not removed here, "readbody()" removes it
-			current.mask = current.isMask ? Buffer.from(current.buffer.subarray(index - 4, index)) : null;
-			current.data = getFrameData(current.buffer, index, length, false);
-		}
-	}
-
-	return true;
-};
-
-WebSocketClient.prototype.readbody = function() {
-	var self = this;
-	var current = self.current;
-	var length = current.data.length;
-	var buf = Buffer.alloc(length);
-	for (var i = 0; i < length; i++) {
-		// does frame contain mask?
-		if (current.isMask)
-			buf[i] = current.data[i] ^ current.mask[i % 4];
-		else
-			buf[i] = current.data[i];
-	}
-	return buf;
-};
-
-WebSocketClient.prototype.decode = function() {
-
-	var self = this;
-	var data = self.current.body;
 	var size = data.length;
 
 	F.stats.performance.message++;
@@ -1728,53 +1590,6 @@ WebSocketClient.prototype.decode = function() {
 			self.emit('message', data, size);
 			break;
 	}
-
-	self.current.body = null;
-};
-
-WebSocketClient.prototype.parseinflate = function() {
-
-	var self = this;
-
-	if (self.inflatelock)
-		return;
-
-	var buf = self.inflatepending.shift();
-	if (buf) {
-		self.inflatechunks = [];
-		self.inflatechunkslength = 0;
-		self.inflatelock = true;
-		self.inflate.write(buf);
-		!buf.$continue && self.inflate.write(Buffer.from(SOCKET_COMPRESS));
-		self.inflate.flush(function() {
-
-			if (!self.inflatechunks)
-				return;
-
-			let data = concat(self.inflatechunks, self.inflatechunkslength);
-
-			self.inflatechunks = null;
-			self.inflatelock = false;
-
-			if (self.options.size && (data.length + (self.current.body ? self.current.body.length : 0)) > self.options.size) {
-				self.current.body = null;
-				self.close(1009, 'Message is too large');
-				return;
-			}
-
-			if (self.current.body) {
-				CONCAT[0] = self.current.body;
-				CONCAT[1] = data;
-				self.current.body = Buffer.concat(CONCAT);
-			} else
-				self.current.body = data;
-
-			if (!buf.$continue)
-				self.decode();
-
-			self.parseinflate();
-		});
-	}
 };
 
 WebSocketClient.prototype.onerror = function(err) {
@@ -1813,18 +1628,7 @@ WebSocketClient.prototype.onclose = function() {
 
 	F.stats.performance.online--;
 
-	if (self.inflate) {
-		self.inflate.removeAllListeners();
-		self.inflate = null;
-		self.inflatechunks = null;
-	}
-
-	if (self.deflate) {
-		self.deflate.removeAllListeners();
-		self.deflate = null;
-		self.deflatechunks = null;
-	}
-
+	clear(self);
 	self.free();
 };
 
@@ -1885,14 +1689,8 @@ WebSocketClient.prototype.send = function(message, raw, replacer) {
 		if (self.options.encodedecode === true && data)
 			data = encodeURIComponent(data);
 
-		if (self.deflate) {
-			buffer = Buffer.from(data, 'utf8');
-			self.deflatepending.push(buffer);
-			self.senddeflate();
-		} else {
-			buffer = Buffer.from(data, 'utf8');
-			self.socket.write(getWebSocketFrame(0, buffer, 0x01, false, self.options.masking));
-		}
+		buffer = Buffer.from(data, 'utf8');
+		send(self, new Message(buffer, 0x01, self.compression));
 
 		F.stats.performance.upload += buffer.length / 1024 / 1024;
 
@@ -1901,11 +1699,7 @@ WebSocketClient.prototype.send = function(message, raw, replacer) {
 		if (!(message instanceof Buffer))
 			message = Buffer.from(message, 'utf8');
 
-		if (self.deflate && !raw) {
-			self.deflatepending.push(message);
-			self.senddeflate();
-		} else
-			self.socket.write(getWebSocketFrame(0, message, 0x02, false, self.options.masking));
+		send(self, new Message(message, 0x02, raw ? COMPRESS_NONE : self.compression));
 
 		F.stats.performance.upload += message.length / 1024 / 1024;
 	}
@@ -1927,52 +1721,17 @@ WebSocketClient.prototype.sendcustom = function(type, message) {
 			data = F.TUtils.encrypt_data(data, self.options.encrypt);
 		if (self.options.encodedecode && data)
 			data = encodeURIComponent(data);
-		if (self.deflate) {
-			self.deflatepending.push(Buffer.from(data));
-			self.senddeflate();
-		} else
-			self.socket.write(getWebSocketFrame(0, data, 0x01, false, self.options.masking));
+		send(self, new Message(Buffer.from(data, 'utf8'), 0x01, self.compression));
 	} else {
 
 		if (!(message instanceof Buffer))
 			message = Buffer.from(message);
 
-		if (self.deflate) {
-			self.deflatepending.push(message);
-			self.senddeflate();
-		} else
-			self.socket.write(getWebSocketFrame(0, message, 0x02, false, self.options.masking));
+		send(self, new Message(message, 0x02, self.compression));
 	}
 
 	F.stats.response.websocket++;
 	return true;
-};
-
-WebSocketClient.prototype.senddeflate = function() {
-	var self = this;
-
-	if (self.deflatelock)
-		return;
-
-	var buf = self.deflatepending.shift();
-	if (buf) {
-		self.deflatechunks = [];
-		self.deflatechunkslength = 0;
-		self.deflatelock = true;
-		self.deflate.write(buf);
-		self.deflate.flush(function() {
-			if (self.deflatechunks) {
-				var data = concat(self.deflatechunks, self.deflatechunkslength);
-				data = data.slice(0, data.length - 4);
-				self.deflatelock = false;
-				self.deflatechunks = null;
-				if (self.socket) {
-					self.socket.write(getWebSocketFrame(0, data, self.options.type === 'binary' ? 0x02 : 0x01, true, self.options.masking));
-					self.senddeflate();
-				}
-			}
-		});
-	}
 };
 
 WebSocketClient.prototype.close = function(code, message) {
@@ -1990,7 +1749,7 @@ WebSocketClient.prototype.close = function(code, message) {
 		self.isclosed = true;
 		if (message && self.options.encodedecode)
 			message = encodeURIComponent(message);
-		self.socket.end(getWebSocketFrame(code || 1000, message || '', 0x08, false, self.options.masking));
+		sendend(self, code || 1000, message);
 	}
 
 	return self;
@@ -2066,7 +1825,7 @@ function wsclient_timeout(self) {
 }
 
 function wsclient_close() {
-	wsclient_closeforce(this.$controller);
+	this.$controller && receiveend(this.$controller, wsclient_closeforce, this.$controller);
 }
 
 function wsclient_closeforce(client) {
@@ -2075,35 +1834,6 @@ function wsclient_closeforce(client) {
 		client.closed = true;
 		client.onclose();
 		wsclient_reconnect_timer(client);
-	}
-}
-
-function inflate(data) {
-	var ctrl = this.$controller;
-	if (ctrl && ctrl.inflatechunks) {
-
-		ctrl.inflatechunkslength += data.length;
-
-		// The size is checked continuously, a small compressed frame can contain a lot of data
-		if (ctrl.inflatemax && (ctrl.inflatechunkslength + (ctrl.current.body ? ctrl.current.body.length : 0)) > ctrl.inflatemax) {
-			ctrl.inflatechunks = null;
-			ctrl.inflatepending.length = 0;
-			ctrl.current.body = null;
-			this.removeAllListeners('data');
-			this.destroy();
-			ctrl.close(1009, 'Message is too large');
-			return;
-		}
-
-		ctrl.inflatechunks.push(data);
-	}
-}
-
-function deflate(data) {
-	var ctrl = this.$controller;
-	if (ctrl && ctrl.deflatechunks) {
-		ctrl.deflatechunks.push(data);
-		ctrl.deflatechunkslength += data.length;
 	}
 }
 

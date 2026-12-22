@@ -185,6 +185,7 @@ function tokenhash(value) {
 		};
 
 		client.options.type = 'binary';
+		client.options.reconnectserver = true;
 
 		if (token)
 			client.headers['x-proxy-token'] = token;
