@@ -111,6 +111,29 @@
 - fixed built-in authorization: parallel requests received while the session was being read didn't check the user agent (`strict`) and they didn't have `$.sessionid` and `$.session`, `onsession` was not called __important__
 - fixed `ErrorBuilder.dictionary`: texts in the form `@(text)` are translated
 - fixed `$.publish()`: only fields declared in the schema are sent
+- improved performance of `Array.quicksort()` and sorting in NoSQL (sorting by texts is up to 300x faster), equal items keep their order
+- improved performance of `String.encode()`, `DIFFARR()` and `ArrayBuffer.toBuffer()`
+- fixed `Array.quicksort()`, `U.get()`, `U.set()`, `Date.format()` and `QueryBuilder.gridsort()` in NoSQL: arguments could execute a code
+- fixed `Array.quicksort()`: the type of the field is detected for each array, a field name can contain `_desc` or `_asc` (e.g. `x_description`)
+- fixed `String.parseEncoded()`: encoded keys (`a%5B%5D=1`), values with `=` or `%00` and reserved names such as `constructor`
+- fixed `String.parseXML()`: an unclosed `CDATA` consumed the entire memory, elements after comments or a short `CDATA` were skipped
+- fixed `U.queue()`: the limit was not respected
+- fixed `EventEmitter2.once()`: a handler can be registered again in itself
+- fixed `U.clone()` of `Buffer`, `U.paginate()` (`next` for the last page) and `Array.group()` with reserved names
+- fixed the 12-hour format in `Date.format()` (12:30 is `12:30 PM`) and in `String.parseDate(format)`, a missing day is the first day of the month
+- fixed `Number.floor()` (`4.35` returned `4.34`), `Number.round()` for very small numbers and `String.isJSON()` for whitespaces and numbers
+- fixed `$root` in views: a space before `href` was removed and relative addresses in `src`/`href` were damaged
+- improved performance of `REQUEST()` for large responses (50 MB is up to 60x faster in Node.js) and of `U.streamer()` for large items
+- improved `REQUEST()`: `timeout` watches an inactivity while the response is being received, `limit` (in kB) returns an error for larger responses
+- improved `REQUEST()`: redirects `303`, `307` and `308` are followed (`noredirect` disables it), relative addresses in `Location` are supported
+- fixed `REQUEST()`: the callback was not executed for a stalled or interrupted response, invalid gzip or an unavailable proxy
+- fixed `REQUEST()`: `Authorization` and cookies are not sent to a different server after a redirect
+- fixed `REQUEST()` with a proxy: the authorization was shared between proxies, HTTP requests skipped the proxy after the first HTTPS request, `insecure` was ignored
+- fixed `REQUEST()`: a missing file for uploading returns an error, names in multipart are escaped, `opt` can be used repeatedly with `query`
+- fixed `U.streamer()`: it returned an additional empty item if the stream ended with the delimiter
+- fixed `U.aistreamer()`: CRLF, comments, events, invalid messages and the last message without a new line, calling without a chunk ends the stream
+- fixed `U.filestreamer()`: an unreadable file returns an error, percentage for symlinks
+- fixed `Chunker`: `load()` reads own files only, errors of writing are returned in `each(onItem, onEnd)`, `destroy()` removes all files and reading doesn't wait 300 ms
 
 ========================
 0.0.20

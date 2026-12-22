@@ -1813,6 +1813,10 @@ REQUEST({ url: 'https://example.com/file.md', method: 'GET', timeout: 20000 }, f
 var response = await REQUEST({ url: url });
 ```
 
+- `timeout` (ms, default `8000`, `0` disables it) limits waiting for the response and then an inactivity while the response is being received
+- `limit` (kB) returns an error if the response is larger
+- redirects `301`, `302`, `303`, `307` and `308` are followed (max. 4), `noredirect: true` disables it; `Authorization` and cookies are not sent to a different server
+
 Parallel downloads with a limit (max. 4 at a time) via `Array.wait`:
 
 ```js

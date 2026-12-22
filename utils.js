@@ -60,9 +60,6 @@ const ALPHA_INDEX = { '&lt': '<', '&gt': '>', '&quot': '"', '&apos': '\'', '&amp
 const STREAMPIPE = { end: false };
 const CT = 'Content-Type';
 const PROXYBLACKLIST = { 'localhost': 1, '127.0.0.1': 1, '0.0.0.0': 1 };
-const PROXYOPTIONS = { headers: {}, method: 'CONNECT', agent: false };
-const PROXYTLS = { headers: {}};
-const PROXYOPTIONSHTTP = {};
 const REG_ROOT = /@\{#\}(\/)?/g;
 const REG_NOREMAP = /@\{noremap\}(\n)?/g;
 const REG_REMAP = /\shref=".*?"|src=".*?"/gi;
@@ -70,6 +67,12 @@ const REG_AJAX = /('|")+(!)?(GET|POST|PUT|DELETE|PATCH)\s(\(.*?\)\s)?\//g;
 const REG_URLEXT = /^(https|http|wss|ws|file):\/\/|\/\/[a-z0-9]|[a-z]:|javascript:|#|@\{|'|"|\(/i;
 const REG_TEXTAPPLICATION = /text|application/i;
 const REG_TIME = /am|pm/i;
+const REG_SORTTYPE = /_(desc|asc)(?=$|_(?:desc|asc)$)/;
+const REG_SORTINDEX = /\[(\d+)\]/g;
+const REG_PATHINVALID = /__proto__|constructor|prototype|eval|function/;
+const REG_PATHVALID = /^(?:[\p{L}\p{M}\p{N}_$-]+|(?=\[))(?:\[(?:\d*|'[\p{L}\p{M}\p{N}_$-]+'|"[\p{L}\p{M}\p{N}_$-]+")\])*(?:\.(?:[\p{L}\p{M}\p{N}_$-]+|(?=\[))(?:\[(?:\d*|'[\p{L}\p{M}\p{N}_$-]+'|"[\p{L}\p{M}\p{N}_$-]+")\])*)*$/u;
+const REG_MULTIPARTNAME = /["\r\n]/g;
+const REG_ENCODE = /[<>"'&]/;
 const REG_XMLKEY = /\[|\]|:|\.|_/g;
 const REG_HEADERPARSER = /(name|filename)=".*?"|content-type:\s[a-z0-9-./+]+/ig;
 const HEADEREND = Buffer.from('\r\n\r\n', 'ascii');
@@ -260,6 +263,9 @@ exports.parseConfig = function(value) {
 	return cfg;
 };
 
+// The collator is shared: creating of a new instance for each comparison is very slow
+const COLLATOR = new Intl.Collator();
+
 const COMPARER = function(a, b) {
 	if (!a && b)
 		return -1;
@@ -267,7 +273,7 @@ const COMPARER = function(a, b) {
 		return 1;
 	if (a === b)
 		return 0;
-	return global.Intl.Collator().compare(a, b);
+	return COLLATOR.compare(a, b);
 };
 
 const COMPARER_DESC = function(a, b) {
@@ -281,7 +287,7 @@ const COMPARER_DESC = function(a, b) {
 	if (a === b)
 		return 0;
 
-	var val = global.Intl.Collator().compare(a, b);
+	var val = COLLATOR.compare(a, b);
 	return val ? val * -1 : 0;
 };
 
@@ -289,6 +295,7 @@ for (let i = 0; i < DIACRITICS.length; i += 1)
 	for (let chars = DIACRITICS[i].c, j = 0; j < chars.length; j += 1)
 		DIACRITICSMAP[chars[j]] = DIACRITICS[i].b;
 
+const HASOWN = Object.prototype.hasOwnProperty;
 const DP = Date.prototype;
 const SP = String.prototype;
 const NP = Number.prototype;
@@ -393,7 +400,49 @@ var CONTENTTYPES = {
 	yaml: 'application/x-yaml'
 };
 
+// Returns a type of the property if all items have the same type (string or number)
+function diffarrtype(prop, arr, type) {
+	for (var i = 0; i < arr.length; i++) {
+		var val = arr[i][prop];
+		var tmp = typeof(val);
+		if ((tmp !== 'string' && tmp !== 'number') || (type && tmp !== type) || val !== val)
+			return;
+		type = tmp;
+	}
+	return type;
+}
+
+// A faster version for values with the same type
+function diffarrindex(prop, db, form) {
+
+	var obj = { add: [], upd: [], rem: [] };
+	var dbindex = new Set();
+	var formindex = new Map();
+
+	for (let item of form)
+		!formindex.has(item[prop]) && formindex.set(item[prop], item);
+
+	for (let item of db) {
+		let id = item[prop];
+		let tmp = formindex.get(id);
+		dbindex.add(id);
+		if (tmp)
+			obj.upd.push({ db: item, form: tmp });
+		else
+			obj.rem.push(id);
+	}
+
+	for (let item of form)
+		!dbindex.has(item[prop]) && obj.add.push(item);
+
+	return obj;
+}
+
 exports.diffarr = function(prop, db, form) {
+
+	var type = diffarrtype(prop, db);
+	if (type && diffarrtype(prop, form, type))
+		return diffarrindex(prop, db, form);
 
 	var an = [];
 	var au = [];
@@ -604,6 +653,38 @@ function request_signal_cleanup(options) {
 	options.request = options.proxyrequest = options.proxysocket = options.uploadstream = options.decoder = options.resstream = null;
 }
 
+// Destroys only this operation's transports, never a shared keep-alive agent.
+function request_destroy(options, err) {
+	for (var stream of [options.request, options.proxyrequest, options.proxysocket, options.uploadstream, options.decoder, options.resstream]) {
+		if (stream && !stream.destroyed) {
+			stream.once('error', NOOP);
+			stream.destroy(err);
+		}
+	}
+}
+
+// Finishes the request with an error, the callback is executed only once
+function request_fail(options, err, status) {
+
+	options.iserror = true;
+
+	if (!options.callback || options.done)
+		return;
+
+	if (options.timeoutid) {
+		clearTimeout(options.timeoutid);
+		options.timeoutid = null;
+	}
+
+	var callback = options.callback;
+	options.callback = null;
+	options.canceled = true;
+	options.response.status = status || 0;
+	options.response.host = options.uri.host;
+	request_destroy(options);
+	callback(err, options.response);
+}
+
 function request_signal_abort(options) {
 	if (!options.signal)
 		return;
@@ -623,13 +704,7 @@ function request_signal_abort(options) {
 		options.timeoutid = null;
 	}
 
-	// Destroy only this operation's transports, never a shared keep-alive agent.
-	for (var stream of [options.request, options.proxyrequest, options.proxysocket, options.uploadstream, options.decoder, options.resstream]) {
-		if (stream && !stream.destroyed) {
-			stream.once('error', NOOP);
-			stream.destroy(err);
-		}
-	}
+	request_destroy(options, err);
 	request_signal_cleanup(options);
 	callback && callback(err, options.response);
 }
@@ -708,6 +783,10 @@ function _request(opt, callback) {
 	if (opt.resolve || opt.dnscache)
 		options.resolve = true;
 
+	// Max. size of the response
+	if (opt.limit)
+		options.limit = opt.limit * 1024;
+
 	if (opt.custom)
 		options.custom = true;
 
@@ -779,23 +858,20 @@ function _request(opt, callback) {
 			opt.headers.Cookie = builder;
 	}
 
+	// "opt" can be used repeatedly, so the address in "opt" must stay without changes
+	var url = opt.url;
+	var path = opt.unixsocket ? opt.unixsocket.path : '';
+
 	if (opt.query) {
 		if (typeof(opt.query) !== 'string')
 			opt.query = exports.toURLEncode(opt.query);
-		if (opt.url) {
-			if (opt.url.lastIndexOf('?') === -1)
-				opt.url += '?' + opt.query;
-			else
-				opt.url += '&' + opt.query;
-		} else if (opt.unixsocket.path) {
-			if (opt.unixsocket.path.lastIndexOf('?') === -1)
-				opt.unixsocket.path += '?' + opt.query;
-			else
-				opt.unixsocket.path += '&' + opt.query;
-		}
+		if (url)
+			url += (url.lastIndexOf('?') === -1 ? '?' : '&') + opt.query;
+		else if (path)
+			path += (path.lastIndexOf('?') === -1 ? '?' : '&') + opt.query;
 	}
 
-	const uri = opt.unixsocket ? { socketPath: opt.unixsocket.socket, path: opt.unixsocket.path } : exports.parseURI(opt.url);
+	const uri = opt.unixsocket ? { socketPath: opt.unixsocket.socket, path: path } : exports.parseURI(url);
 
 	if ((opt.unixsocket && !uri.socketPath) || (!opt.unixsocket && (!uri.hostname || !uri.host))) {
 		options.response.canceled = true;
@@ -834,13 +910,8 @@ function _request(opt, callback) {
 
 	options.proxy = proxy;
 
-	if (proxy && uri.protocol === 'https:') {
-		proxy.tls = true;
-		uri.agent = new ProxyAgent(options);
-		uri.agent.request = F.Http.request;
-		uri.agent.createSocket = createSecureSocket;
-		uri.agent.defaultPort = 443;
-	}
+	if (proxy && uri.protocol === 'https:')
+		request_proxytls(uri, options);
 
 	if (options.keepalive && !options.proxy) {
 		if (uri.protocol === 'https:') {
@@ -858,7 +929,7 @@ function _request(opt, callback) {
 	if (proxy)
 		request_call(uri, options);
 	else if (options.resolve)
-		exports.resolve(opt.url, request_resolve, options);
+		exports.resolve(url, request_resolve, options);
 	else
 		request_call(uri, options);
 }
@@ -875,11 +946,21 @@ exports.request = function(opt, callback) {
 
 };
 
+// The proxy is shared between requests, so the state must be stored in the options
+function request_proxytls(uri, options) {
+	options.proxytls = true;
+	uri.agent = new ProxyAgent(options);
+	uri.agent.request = F.Http.request;
+	uri.agent.createSocket = createSecureSocket;
+	uri.agent.defaultPort = 443;
+}
+
 function request_resolve(err, uri, options, origin) {
 	if (!err) {
 		options.uri.host = uri.host;
 		options.origin = origin;
 	}
+	options.async = true;
 	request_call(options.uri, options);
 }
 
@@ -909,48 +990,50 @@ PAP.createSocket = function(options, callback) {
 	const proxy = self.options.proxy;
 	const uri = self.options.uri;
 
-	PROXYOPTIONS.host = proxy.hostname;
-	PROXYOPTIONS.port = proxy.port;
-	PROXYOPTIONS.path = PROXYOPTIONS.headers.host = uri.hostname + ':' + (uri.port || '443');
+	const target = uri.hostname + ':' + (uri.port || '443');
+	const opt = { host: proxy.hostname, port: proxy.port, path: target, method: 'CONNECT', agent: false, headers: { host: target }};
 
 	if (proxy._auth)
-		PROXYOPTIONS.headers['Proxy-Authorization'] = proxy._auth;
+		opt.headers['Proxy-Authorization'] = proxy._auth;
 
-	const req = self.request(PROXYOPTIONS);
-	if (self.options.signal)
-		self.options.proxyrequest = req;
-	req.setTimeout(10000);
+	const req = self.request(opt);
+
+	const fail = function(err) {
+		const e = new Error('Request Proxy "proxy {0} --> target {1}": {2}'.format(proxy.hostname + ':' + proxy.port, target, err.message || err.toString()));
+		e.code = err.code || 'ECONNRESET';
+		const tmp = self.options;
+		self.requests = null;
+		self.options = null;
+		req.destroy();
+		tmp && request_fail(tmp, e);
+	};
+
+	self.options.proxyrequest = req;
+	req.setTimeout(10000, () => fail(new Error('Timeout')));
 	req.on('response', proxyagent_response);
 	req.on('connect', function(res, socket) {
+
+		req.setTimeout(0);
+		socket.setTimeout(0);
 
 		if (!self.options || self.options.canceled) {
 			socket.destroy();
 			return;
 		}
-		if (self.options.signal)
-			self.options.proxysocket = socket;
+
+		self.options.proxysocket = socket;
 
 		if (res.statusCode === 200) {
 			socket.$req = req;
 			callback(socket);
 		} else {
-			var err = new Error('Proxy could not be established (maybe a problem in auth), code: ' + res.statusCode);
-			err.code = 'ECONNRESET';
-			req.destroy && req.destroy();
-			self.requests = null;
-			self.options = null;
+			socket.destroy();
+			fail(new Error('Proxy could not be established (maybe a problem in auth), code: ' + res.statusCode));
 		}
 
 	});
 
-	req.on('error', function(err) {
-		const e = new Error('Request Proxy "proxy {0} --> target {1}": {2}'.format(PROXYOPTIONS.host + ':' + proxy.port, PROXYOPTIONS.path, err.toString()));
-		e.code = err.code;
-		req.destroy && req.destroy();
-		self.requests = null;
-		self.options = null;
-	});
-
+	req.on('error', fail);
 	req.end();
 };
 
@@ -969,11 +1052,11 @@ function createSecureSocket(options, callback) {
 			socket.destroy();
 			return;
 		}
-		PROXYTLS.servername = self.options.uri.hostname;
-		PROXYTLS.headers = self.options.uri.headers;
-		PROXYTLS.socket = socket;
-		var tls = F.Tls.connect(0, PROXYTLS);
-		callback(tls);
+		var uri = self.options.uri;
+		var opt = { host: uri.hostname, servername: uri.hostname, socket: socket, key: uri.key, cert: uri.cert, dhparam: uri.dhparam };
+		if (uri.rejectUnauthorized === false)
+			opt.rejectUnauthorized = false;
+		callback(F.Tls.connect(0, opt));
 	});
 }
 
@@ -984,12 +1067,12 @@ function request_call(uri, options) {
 
 	var opt;
 
-	if (options.proxy && !options.proxy.tls) {
-		opt = PROXYOPTIONSHTTP;
+	if (options.proxy && !options.proxytls) {
+		opt = {};
 		opt.port = options.proxy.port;
 		opt.host = options.proxy.hostname;
 		opt.path = uri.href;
-		opt.headers = uri.headers;
+		opt.headers = Object.assign({}, uri.headers);
 		opt.method = uri.method;
 
 		if (uri.host)
@@ -1006,9 +1089,14 @@ function request_call(uri, options) {
 	try {
 		req = opt.method === 'GET' ? connection.get(opt, request_response) : connection.request(opt, request_response);
 	} catch (err) {
-		if (!options.signal)
+		// The exception can be thrown to the caller only in the synchronous part
+		if (!options.signal && !options.async)
 			throw err;
 		var callback = options.callback;
+		if (options.timeoutid) {
+			clearTimeout(options.timeoutid);
+			options.timeoutid = null;
+		}
 		options.callback = null;
 		callback && callback(err, options.response);
 		return;
@@ -1016,8 +1104,7 @@ function request_call(uri, options) {
 
 	req.$options = options;
 	req.$uri = uri;
-	if (options.signal)
-		options.request = req;
+	options.request = req;
 
 	if (options.canceled) {
 		req.on('error', NOOP);
@@ -1058,7 +1145,7 @@ function request_call(uri, options) {
 					var value = options.body[key];
 					if (value != null) {
 						try {
-							req.write((options.first ? '' : NEWLINE) + '--' + options.boundary + NEWLINE + 'Content-Disposition: form-data; name="' + key + '"' + NEWLINE + NEWLINE + value);
+							req.write((options.first ? '' : NEWLINE) + '--' + options.boundary + NEWLINE + 'Content-Disposition: form-data; name="' + multipartname(key) + '"' + NEWLINE + NEWLINE + value);
 						} catch (e) {
 							request_process_error.call(req, e);
 							break;
@@ -1072,7 +1159,7 @@ function request_call(uri, options) {
 			req.end(NEWLINE + '--' + options.boundary + '--');
 		});
 	} else {
-		if (options.opt.compress)
+		if (options.opt.compress && options.body)
 			F.Zlib[options.opt.compress](options.body, (err, buffer) => !options.canceled && req.end(buffer));
 		else
 			req.end(options.body);
@@ -1080,46 +1167,50 @@ function request_call(uri, options) {
 }
 
 function request_process_error(err) {
-	var options = this.$options;
-	options.iserror = true;
-	if (options.callback && !options.done) {
-		if (options.timeoutid) {
-			clearTimeout(options.timeoutid);
-			options.timeoutid = null;
-		}
-		options.canceled = true;
-		options.response.status = 0;
-		options.response.host = this.$uri.host;
-		options.callback(err, options.response);
-		options.callback = null;
-	}
+	request_fail(this.$options, err);
 }
 
 function request_process_timeout(req) {
-	var options = req.$options;
-	options.iserror = true;
-	if (options.callback) {
-		if (options.timeoutid) {
-			clearTimeout(options.timeoutid);
-			options.timeoutid = null;
-		}
-		req.socket.destroy();
-		req.socket.end();
-		req.destroy();
-		options.response.status = 408;
-		options.response.host = req.$uri.host;
-		options.canceled = true;
-		options.callback(exports.httpstatus(408), options.response);
-		options.callback = null;
+	request_fail(req.$options, exports.httpstatus(408), 408);
+}
+
+// The timeout is prolonged with each chunk, so it watches an inactivity
+function request_process_ok() {
+	this.$data = true;
+	var options = this.req && this.req.$options;
+	options && options.timeoutid && options.timeoutid.refresh();
+}
+
+function request_process_ended() {
+	this.$ended = true;
+}
+
+// The connection has been closed before the end of the response
+function request_process_close() {
+	if (!this.$ended && this.req) {
+		var err = new Error('The response has been interrupted');
+		err.code = 'ECONNRESET';
+		request_fail(this.req.$options, err);
 	}
 }
 
-function request_process_ok() {
-	var options = this.req.$options;
-	if (options.timeoutid) {
-		clearTimeout(options.timeoutid);
-		options.timeoutid = null;
+function request_process_reserror(err) {
+	this.req && request_fail(this.req.$options, err);
+}
+
+function request_process_ziperror(err) {
+
+	// An empty body, for example HEAD
+	if (!this.res.$data) {
+		request_process_end.call(this);
+		return;
 	}
+
+	this.res.req && request_fail(this.res.req.$options, err);
+}
+
+function multipartname(value) {
+	return (value + '').replace(REG_MULTIPARTNAME, c => c === '"' ? '%22' : c === '\r' ? '%0D' : '%0A');
 }
 
 function request_assign_res(response) {
@@ -1138,7 +1229,7 @@ function request_writefile(req, options, file, next) {
 	const isurl = isbuffer ? false : typeof(filedata) === 'string' && filedata;
 	const filename = (isbuffer || isurl ? file.filename : exports.getName(file.filename));
 
-	req.write((options.first ? '' : NEWLINE) + '--' + options.boundary + NEWLINE + 'Content-Disposition: form-data; name="' + file.name + '"; filename="' + filename + '"' + NEWLINE + 'Content-Type: ' + exports.getContentType(exports.getExtension(filename)) + NEWLINE + NEWLINE);
+	req.write((options.first ? '' : NEWLINE) + '--' + options.boundary + NEWLINE + 'Content-Disposition: form-data; name="' + multipartname(file.name) + '"; filename="' + multipartname(filename) + '"' + NEWLINE + 'Content-Type: ' + exports.getContentType(exports.getExtension(filename)) + NEWLINE + NEWLINE);
 
 	if (options.first)
 		options.first = false;
@@ -1164,8 +1255,8 @@ function request_writefile(req, options, file, next) {
 				return;
 			}
 			if (response && response.stream) {
-				if (options.signal)
-					options.uploadstream = response.stream;
+				options.uploadstream = response.stream;
+				response.stream.on('error', err => request_fail(options, err));
 				response.stream.on('close', next);
 				response.stream.pipe(req, STREAMPIPE);
 			} else {
@@ -1177,11 +1268,97 @@ function request_writefile(req, options, file, next) {
 	} else {
 		F.stats.performance.open++;
 		var stream = F.Fs.createReadStream(file.path || file.filename);
-		if (options.signal)
-			options.uploadstream = stream;
+		options.uploadstream = stream;
+		stream.on('error', err => request_fail(options, err));
 		stream.once('close', next);
 		stream.pipe(req, STREAMPIPE);
 	}
+}
+
+// Cookies are sent only to the server that created them (or to its domain)
+function request_redirect_cookies(cookies, uri, target, options) {
+
+	var jar = options.jar;
+	var host = uri.hostname || '';
+	var header = '';
+
+	// Cookies of the first request
+	if (!jar) {
+		jar = options.jar = [];
+		for (let key in uri.headers) {
+			if (key.toLowerCase() === 'cookie') {
+				for (let item of (uri.headers[key] + '').split(';')) {
+					item = item.trim();
+					let index = item.indexOf('=');
+					if (index !== -1)
+						jar.push({ name: item.substring(0, index), value: item, host: host, secure: uri.protocol === 'https:' });
+				}
+			}
+		}
+	}
+
+	if (cookies) {
+
+		if (options.$totalinit.cook && !options.$totalinit.cookies)
+			options.$totalinit.cookies = {};
+
+		if (!options.cookies)
+			options.cookies = {};
+
+		for (let cookie of cookies) {
+
+			let arr = cookie.split(';');
+			let value = arr[0].trim();
+			let index = value.indexOf('=');
+			if (index === -1)
+				continue;
+
+			let item = { name: value.substring(0, index), value: value, host: host, secure: false };
+
+			for (let i = 1; i < arr.length; i++) {
+				let attr = arr[i].trim().toLowerCase();
+				if (attr === 'secure')
+					item.secure = true;
+				else if (attr.substring(0, 7) === 'domain=') {
+					let domain = attr.substring(7).trim();
+					if (domain[0] === '.')
+						domain = domain.substring(1);
+					if (domain.indexOf('.') !== -1 && (host === domain || host.endsWith('.' + domain))) {
+						item.host = domain;
+						item.domain = true;
+					}
+				}
+			}
+
+			let key = exports.decodeURIComponent(item.name);
+			let val = exports.decodeURIComponent(value.substring(index + 1));
+
+			options.cookies[key] = val;
+			if (options.$totalinit.cookies)
+				options.$totalinit.cookies[key] = val;
+
+			index = jar.findIndex(n => n.name === item.name && n.host === item.host);
+			if (index === -1)
+				jar.push(item);
+			else
+				jar[index] = item;
+		}
+	}
+
+	host = target.hostname || '';
+
+	for (let item of jar) {
+		if ((host === item.host || (item.domain && host.endsWith('.' + item.host))) && (!item.secure || target.protocol === 'https:'))
+			header += (header ? '; ' : '') + item.value;
+	}
+
+	for (let key in target.headers) {
+		if (key.toLowerCase() === 'cookie')
+			delete target.headers[key];
+	}
+
+	if (header)
+		target.headers.Cookie = header;
 }
 
 function request_response(res) {
@@ -1194,14 +1371,13 @@ function request_response(res) {
 		res.destroy();
 		return;
 	}
-	if (options.signal)
-		options.resstream = res;
+	options.resstream = res;
 
 	res._buffer = null;
 	res._bufferlength = 0;
 
 	// We have redirect
-	if (res.statusCode === 301 || res.statusCode === 302) {
+	if (res.headers.location && (res.statusCode === 301 || res.statusCode === 302 || (!options.noredirect && (res.statusCode === 303 || res.statusCode === 307 || res.statusCode === 308)))) {
 
 		if (options.noredirect) {
 			options.timeoutid && clearTimeout(options.timeoutid);
@@ -1257,71 +1433,68 @@ function request_response(res) {
 
 		options.redirect++;
 
-		let loc = res.headers.location;
-		const proto = loc.substring(0, 6);
+		const loc = res.headers.location;
+		var tmp;
 
-		if (proto !== 'http:/' && proto !== 'https:')
-			loc = uri.protocol + '//' + uri.hostname + (uri.port && !SKI_PPORTS[uri.port] ? (':' + uri.port) : '') + loc;
+		try {
+			if (uri.socketPath && loc[0] === '/')
+				tmp = { socketPath: uri.socketPath, path: loc };
+			else
+				tmp = exports.parseURI(uri.href ? new URL(loc, uri.href).href : loc);
+		} catch (e) {
+			request_fail(options, e);
+			return;
+		}
 
-		var tmp = exports.parseURI(loc);
-		tmp.headers = uri.headers;
+		tmp.headers = exports.extend({}, uri.headers);
+		tmp.method = uri.method;
 
-		// Transfers cookies
-		if (!options.nocookies) {
-			const cookies = res.headers['set-cookie'];
-			if (cookies) {
+		if (options.opt.insecure) {
+			tmp.rejectUnauthorized = false;
+			tmp.requestCert = true;
+		}
 
-				if (options.$totalinit.cook && !options.$totalinit.cookies)
-					options.$totalinit.cookies = {};
+		request_redirect_cookies(res.headers['set-cookie'], uri, tmp, options);
 
-				if (!options.cookies)
-					options.cookies = {};
-
-				for (let i = 0; i < cookies.length; i++) {
-					let cookie = cookies[i];
-					let index = cookie.indexOf(';');
-					if (index !== -1){
-						cookie = cookie.substring(0, index);
-						index = cookie.indexOf('=');
-						if (index !== -1) {
-							const key = decodeURIComponent(cookie.substring(0, index));
-							options.cookies[key] = decodeURIComponent(cookie.substring(index + 1));
-							if (options.$totalinit.cookies)
-								options.$totalinit.cookies[key] = options.cookies[key];
-						}
-					}
-				}
-
-				let builder = '';
-				for (var m in options.cookies)
-					builder += (builder ? '; ' : '') + encodeURIComponent(m) + '=' + encodeURIComponent(options.cookies[m]);
-
-				if (tmp.headers.cookie)
-					tmp.headers.cookie = builder;
-				else
-					tmp.headers.Cookie = builder;
+		// Credentials must not be sent to a different server
+		if (tmp.host === uri.host && tmp.socketPath === uri.socketPath && !(uri.protocol === 'https:' && tmp.protocol !== 'https:')) {
+			tmp.key = uri.key;
+			tmp.cert = uri.cert;
+			tmp.dhparam = uri.dhparam;
+		} else {
+			for (let key in tmp.headers) {
+				let name = key.toLowerCase();
+				if (name === 'authorization' || name === 'proxy-authorization' || name === 'host')
+					delete tmp.headers[key];
 			}
 		}
 
-		// tmp.agent = false;
-		tmp.method = uri.method;
+		// See other: the result is available via the GET method
+		if (res.statusCode === 303 && tmp.method !== 'HEAD') {
+			tmp.method = 'GET';
+			options.body = options.files = options.writer = null;
+			options.upload = false;
+			for (let key in tmp.headers) {
+				let name = key.toLowerCase();
+				if (name.substring(0, 8) === 'content-' || name === 'transfer-encoding' || name === 'x-encryption')
+					delete tmp.headers[key];
+			}
+		}
 
-		res.req.socket.destroy();
-		res.req.socket.end();
+		res.req.socket && res.req.socket.destroy();
 		res.req.destroy();
 		res.removeAllListeners();
 		res.req.removeAllListeners();
+		res.req.on('error', NOOP);
 		res.req = null;
 
-		if (options.proxy && tmp.protocol === 'https:') {
-			// TLS?
-			options.proxy.tls = true;
-			options.uri = tmp;
-			options.uri.agent = new ProxyAgent(options);
-			options.uri.agent.request = F.Http.request;
-			options.uri.agent.createSocket = createSecureSocket;
-			options.uri.agent.defaultPort = 443;
-		}
+		options.async = true;
+		options.uri = tmp;
+		options.proxytls = false;
+		options.request = options.proxyrequest = options.proxysocket = options.uploadstream = options.resstream = null;
+
+		if (options.proxy && tmp.protocol === 'https:')
+			request_proxytls(tmp, options);
 
 		if (!options.resolve) {
 			res.removeAllListeners();
@@ -1366,7 +1539,7 @@ function request_response(res) {
 				line = line.substring(0, end);
 				var index = line.indexOf('=');
 				if (index !== -1)
-					options.$totalinit.cookies[line.substring(0, index)] = decodeURIComponent(line.substring(index + 1));
+					options.$totalinit.cookies[line.substring(0, index)] = exports.decodeURIComponent(line.substring(index + 1));
 			}
 		}
 	}
@@ -1399,12 +1572,14 @@ function request_response(res) {
 		options.callback && options.callback(null, options.response);
 		options.callback = null;
 	} else {
-		options.timeoutid && res.once('data', request_process_ok);
+		res.on('error', request_process_reserror);
+		res.on('end', request_process_ended);
+		res.on('close', request_process_close);
+		res.on('data', request_process_ok);
 		if (COMPRESS[encoding]) {
 			var zlib = encoding === 'gzip' ? F.Zlib.createGunzip() : F.Zlib.createInflate();
-			if (options.signal)
-				options.decoder = zlib;
-			zlib._buffer = res.buffer;
+			options.decoder = zlib;
+			zlib.on('error', request_process_ziperror);
 			zlib.headers = res.headers;
 			zlib.statusCode = res.statusCode;
 			zlib.res = res;
@@ -1425,15 +1600,18 @@ function request_process_data(chunk) {
 	if (!self.req)
 		self = self.res;
 	var options = self.req.$options;
-	if (options.canceled || (options.limit && self._bufferlength > options.limit))
+	if (options.canceled)
 		return;
-	if (self._buffer) {
-		CONCAT[0] = self._buffer;
-		CONCAT[1] = chunk;
-		self._buffer = Buffer.concat(CONCAT);
-	} else
-		self._buffer = chunk;
 	self._bufferlength += chunk.length;
+	if (options.limit && self._bufferlength > options.limit) {
+		request_fail(options, new Error('The response exceeds the limit ' + (options.limit / 1024) + ' kB'));
+		return;
+	}
+	// Chunks are joined at the end, joining of each chunk is very slow for large responses
+	if (self._buffer)
+		self._buffer.push(chunk);
+	else
+		self._buffer = [chunk];
 	options.ondata && options.ondata(chunk, options.length ? (self._bufferlength / options.length) * 100 : 0);
 	options.onprogress && options.onprogress(options.length ? (self._bufferlength / options.length) * 100 : 0);
 }
@@ -1446,6 +1624,10 @@ function request_process_end() {
 	if (!res.req)
 		res = res.res;
 
+	// The request has been already finished
+	if (!res || !res.req)
+		return;
+
 	var self = res;
 	var options = self.req.$options;
 	var uri = self.req.$uri;
@@ -1456,6 +1638,9 @@ function request_process_end() {
 
 	if (options.canceled)
 		return;
+
+	if (self._buffer)
+		self._buffer = self._buffer.length === 1 ? self._buffer[0] : Buffer.concat(self._buffer);
 
 	var ct = self.headers['content-type'];
 
@@ -1580,6 +1765,12 @@ exports.clone = function(obj, skip, nofunctions) {
 // The type is checked with "typeof" first: "instanceof" is evaluated for objects only (it was evaluated for each value)
 function clonevalue(obj, skip, nofunctions) {
 
+	if (obj instanceof Buffer) {
+		let copy = Buffer.allocUnsafe(obj.length);
+		obj.copy(copy);
+		return copy;
+	}
+
 	var o;
 	var val;
 	var type;
@@ -1614,11 +1805,7 @@ function clonevalue(obj, skip, nofunctions) {
 		if (type === 'object') {
 			if (val === null || val instanceof Date || val instanceof Error)
 				o[m] = val;
-			else if (val instanceof Buffer) {
-				let copy = Buffer.allocUnsafe(val.length);
-				val.copy(copy);
-				o[m] = copy;
-			} else
+			else
 				o[m] = clonevalue(val, skip, nofunctions);
 		} else if (!nofunctions || type !== 'function')
 			o[m] = val;
@@ -1649,6 +1836,27 @@ exports.copy = function(source, target, all = true) {
  * @param {String/Buffer} end
  * @param {Function(value, index)} callback
  */
+// Appends the chunk, the memory has a reserve so large items are not copied with each chunk
+// The used part of the memory is never rewritten, because it can be referenced via raw items
+function streamerappend(state, buffer, chunk) {
+
+	var length = buffer.length + chunk.length;
+
+	if (buffer.length && state.memory) {
+		let offset = buffer.byteOffset - state.memory.byteOffset;
+		if (offset + length <= state.memory.length) {
+			state.memory.set(chunk, offset + buffer.length);
+			return state.memory.subarray(offset, offset + length);
+		}
+	}
+
+	var memory = Buffer.allocUnsafeSlow(buffer.length >= chunk.length ? (length * 2) : length);
+	buffer.length && memory.set(buffer, 0);
+	memory.set(chunk, buffer.length);
+	state.memory = memory;
+	return memory.subarray(0, length);
+}
+
 exports.streamer = function(beg, end, callback, skip, stream, raw) {
 
 	if (typeof(end) === 'function') {
@@ -1666,6 +1874,7 @@ exports.streamer = function(beg, end, callback, skip, stream, raw) {
 	var indexer = 0;
 	var buffer = Buffer.alloc(0);
 	var canceled = false;
+	var state = {};
 	var fn;
 
 	if (skip === undefined)
@@ -1684,18 +1893,15 @@ exports.streamer = function(beg, end, callback, skip, stream, raw) {
 			if (!chunk || canceled)
 				return;
 
-			CONCAT[0] = buffer;
-			CONCAT[1] = chunk;
-
 			let f = 0;
 
 			if (buffer.length) {
-				f = buffer.length - beg.length;
+				f = buffer.length - beg.length + 1;
 				if (f < 0)
 					f = 0;
 			}
 
-			buffer = Buffer.concat(CONCAT);
+			buffer = streamerappend(state, buffer, chunk);
 
 			let index = buffer.indexOf(beg, f);
 			if (index === -1)
@@ -1710,8 +1916,10 @@ exports.streamer = function(beg, end, callback, skip, stream, raw) {
 						canceled = true;
 				}
 
-				if (canceled)
+				if (canceled) {
+					buffer = state.memory = null;
 					return;
+				}
 
 				buffer = buffer.slice(index + length);
 				index = buffer.indexOf(beg);
@@ -1720,7 +1928,8 @@ exports.streamer = function(beg, end, callback, skip, stream, raw) {
 			}
 		};
 
-		stream && stream.on('end', () => fn(beg));
+		// The rest of the content without the delimiter
+		stream && stream.on('end', () => buffer && buffer.length && fn(beg));
 		return fn;
 	}
 
@@ -1730,27 +1939,32 @@ exports.streamer = function(beg, end, callback, skip, stream, raw) {
 	var ei = -1;
 	var is = false;
 
+	// Data before the beginning are not needed, only a part of the beginning can be at the end
+	const trim = function() {
+		if (buffer.length >= blength)
+			buffer = buffer.slice(buffer.length - blength + 1);
+	};
+
 	fn = function(chunk) {
 
 		if (!chunk || canceled)
 			return;
 
-		CONCAT[0] = buffer;
-		CONCAT[1] = chunk;
-		buffer = Buffer.concat(CONCAT);
+		let length = buffer.length;
+		buffer = streamerappend(state, buffer, chunk);
 
 		if (!is) {
-			let f = CONCAT[0].length - beg.length;
-			if (f < 0)
-				f = 0;
-			bi = buffer.indexOf(beg, f);
-			if (bi === -1)
+			bi = buffer.indexOf(beg, Math.max(length - blength + 1, 0));
+			if (bi === -1) {
+				trim();
 				return;
+			}
 			is = true;
 		}
 
 		if (is) {
-			ei = buffer.indexOf(end, bi + blength);
+			// Only new data are searched
+			ei = buffer.indexOf(end, Math.max(length - elength + 1, bi + blength));
 			if (ei === -1)
 				return;
 		}
@@ -1764,14 +1978,18 @@ exports.streamer = function(beg, end, callback, skip, stream, raw) {
 					canceled = true;
 			}
 
-			if (canceled)
+			if (canceled) {
+				buffer = state.memory = null;
 				return;
+			}
 
 			buffer = buffer.slice(ei + elength);
 			is = false;
 			bi = buffer.indexOf(beg);
-			if (bi === -1)
+			if (bi === -1) {
+				trim();
 				return;
+			}
 			is = true;
 			ei = buffer.indexOf(end, bi + blength);
 			if (ei === -1)
@@ -1796,24 +2014,32 @@ exports.aistreamer = function(online, onmessage) {
 	let print = '';
 	let obj = null;
 
+	let parse = function(msg) {
+		let tmp = msg.parseJSON(date);
+		return tmp && typeof(tmp) === 'object' ? tmp : null;
+	};
+
 	let onmsg = function(msg) {
+
+		obj = null;
 
 		// Completions (OpenAI)
 		if (msg.startsWith('data:')) {
-			msg = msg.substring(6);
+			msg = msg.substring(5).trim();
 			if (msg === '[DONE]')
 				print += '\n';
 			else {
-				obj = msg.parseJSON(date);
-				print += obj.choices?.[0]?.delta?.content || '';
+				obj = parse(msg);
+				print += obj?.choices?.[0]?.delta?.content || '';
 			}
-		} else {
+		} else if (msg[0] === '{') {
 			// OLLAMA
-			obj = msg.parseJSON(date);
-			print += obj.message?.content || '';
-			if (obj.done)
+			obj = parse(msg);
+			print += obj?.message?.content || '';
+			if (obj?.done)
 				print += '\n';
-		}
+		} else
+			return; // comments, events, etc.
 
 		while (true) {
 			const index = print.indexOf('\n');
@@ -1822,11 +2048,25 @@ exports.aistreamer = function(online, onmessage) {
 			online(print.substring(0, index));
 			print = print.substring(index + 1);
 		}
+
 		if (obj && onmessage)
 			onmessage(obj);
 	};
 
 	return function(chunk) {
+
+		// The end of the stream
+		if (!chunk) {
+			let msg = buffer.toString('utf8').trim();
+			buffer = Buffer.alloc(0);
+			msg && onmsg(msg);
+			if (print) {
+				msg = print;
+				print = '';
+				online(msg);
+			}
+			return;
+		}
 
 		chunks[0] = buffer;
 		chunks[1] = chunk;
@@ -1836,13 +2076,21 @@ exports.aistreamer = function(online, onmessage) {
 			let index = buffer.indexOf(newline);
 			if (index === -1)
 				break;
-			let msg = buffer.toString('utf8', 0, index);
-			buffer = buffer.slice(index + 1)
+			let msg = buffer.toString('utf8', 0, index).trim();
+			buffer = buffer.slice(index + 1);
 			if (msg)
 				onmsg(msg);
 		}
 
-		return;
+		// The last message can be without a new line
+		let last = buffer[buffer.length - 1];
+		if (last === 125 || last === 93) {
+			let msg = buffer.toString('utf8').trim();
+			if (msg === 'data: [DONE]' || parse(msg.startsWith('data:') ? msg.substring(5) : msg)) {
+				buffer = Buffer.alloc(0);
+				onmsg(msg);
+			}
+		}
 	};
 };
 
@@ -1857,13 +2105,13 @@ exports.filestreamer = function(filename, onbuffer, onend, size = 1024 * 16, off
 	let Stat = null;
 
 	const read = function(offset) {
-		const buffer = Buffer.alloc(size);
+		const buffer = Buffer.allocUnsafe(size);
 		Total.Fs.read(Fd, buffer, 0, buffer.length, offset, function(err, bytes) {
 			if (err || !bytes) {
 				Total.Fs.close(Fd, NOOP);
 				onend && onend(err);
 			} else {
-				const buff = buffer.length !== read ? buffer.slice(0, bytes) : buffer;
+				const buff = buffer.length !== bytes ? buffer.slice(0, bytes) : buffer;
 				Stat.read += buff.length;
 				onbuffer(buff, function(stop) {
 					if (stop === true) {
@@ -1876,7 +2124,8 @@ exports.filestreamer = function(filename, onbuffer, onend, size = 1024 * 16, off
 		});
 	};
 
-	Total.Fs.lstat(filename, function(err, stat) {
+	// "stat" returns the size of the target for symlinks
+	Total.Fs.stat(filename, function(err, stat) {
 
 		if (err) {
 			onend && onend(err);
@@ -1885,6 +2134,12 @@ exports.filestreamer = function(filename, onbuffer, onend, size = 1024 * 16, off
 
 		Stat = stat;
 		Total.Fs.open(filename, function(err, fd) {
+
+			if (err) {
+				onend && onend(err);
+				return;
+			}
+
 			Fd = fd;
 			Stat.read = offset;
 			read(offset);
@@ -2382,6 +2637,9 @@ DP.format = function(format, resource) {
 	var isdd = false;
 	var isww = false;
 
+	// The format is a part of the generated function
+	format = format.replace(/\\/g, '\\\\').replace(/'/g, '\\\'').replace(/\n/g, '\\n').replace(/\r/g, '\\r');
+
 	format = format.replace(REG_DATEFORMAT, function(key) {
 		switch (key) {
 			case 'yyyy':
@@ -2447,7 +2705,7 @@ DP.format = function(format, resource) {
 };
 
 exports.pmam = function(value) {
-	return value >= 12 ? value - 12 : value;
+	return (value % 12) || 12;
 };
 
 DP.toUTC = function(ticks) {
@@ -2533,7 +2791,8 @@ function $urlremap(text) {
 	var plus = text[0] == ' ' ? 1 : 0;
 	var pos = (text[plus] === 'h' ? 6 : 5) + plus;
 	var url = text.substring(pos, text.length - 1);
-	return REG_URLEXT.test(url) ? text : ((text[plus] === 'h' ? 'href' : 'src') + '="' + F.config.$root + (text[pos] === '/' ? text.substring(pos + 1) : text));
+	// Relative addresses are kept
+	return text[pos] !== '/' || REG_URLEXT.test(url) ? text : (text.substring(0, pos) + F.config.$root + text.substring(pos + 1));
 }
 
 function $urlajax(text) {
@@ -2777,14 +3036,21 @@ SP.parseXML = function(replace) {
 	var obj = {};
 	var from = -1;
 
+	var builder = '';
+
 	while (true) {
-		beg = xml.indexOf('<![CDATA[', beg);
+		beg = xml.indexOf('<![CDATA[', tmp);
 		if (beg === -1)
 			break;
 		end = xml.indexOf(']]>', beg + 9);
-		xml = xml.substring(0, beg) + xml.substring(beg + 9, end).trim().safehtml() + xml.substring(end + 3);
-		beg += 9;
+		if (end === -1)
+			break;
+		builder += xml.substring(tmp, beg) + xml.substring(beg + 9, end).trim().safehtml();
+		tmp = end + 3;
 	}
+
+	if (tmp)
+		xml = builder + xml.substring(tmp);
 
 	beg = -1;
 	end = 0;
@@ -2795,17 +3061,19 @@ SP.parseXML = function(replace) {
 		if (beg === -1)
 			break;
 
+		if (xml.substring(beg, beg + 4) === '<!--') {
+			beg = xml.indexOf('-->', beg + 4);
+			if (beg === -1)
+				break;
+			continue;
+		}
+
 		end = xml.indexOf('>', beg + 1);
 		if (end === -1)
 			break;
 
 		var el = xml.substring(beg, end + 1);
 		var c = el[1];
-
-		if (el.substring(0, 4) === '<!--') {
-			beg = end + 3;
-			continue;
-		}
 
 		if (c === '?' || c === '/') {
 
@@ -2820,7 +3088,7 @@ SP.parseXML = function(replace) {
 			if (replace)
 				path = path.replace(REG_XMLKEY, '_');
 
-			if (obj[path] === undefined)
+			if (obj[path] === undefined || !HASOWN.call(obj, path))
 				obj[path] = value;
 			else if (obj[path] instanceof Array)
 				obj[path].push(value);
@@ -2924,7 +3192,8 @@ function parseQueryArgumentsDecode(val) {
 	}
 }
 
-const QUERY_ALLOWED = { '45': 1, '95': 1, 46: 1, '91': 1, '93': 1 };
+// - _ . [ ] % +
+const QUERY_ALLOWED = { '45': 1, '95': 1, 46: 1, '91': 1, '93': 1, '37': 1, '43': 1 };
 
 SP.parseEncoded = function() {
 
@@ -2953,10 +3222,12 @@ SP.parseEncoded = function() {
 				if (decodek)
 					key = parseQueryArgumentsDecode(key);
 
-				if (obj[key])
-					obj[key] += ',' + val;
-				else
-					obj[key] = val;
+				if (key && key !== '__proto__') {
+					if (obj[key] && HASOWN.call(obj, key))
+						obj[key] += ',' + val;
+					else
+						obj[key] = val;
+				}
 			}
 
 			if (key)
@@ -2975,8 +3246,8 @@ SP.parseEncoded = function() {
 
 		} else {
 
-			if (n === 61) {
-				if ((i - pos) > F.config.$httpmaxkey)
+			if (n === 61 && !is) {
+				if ((key.length + i - pos) > F.config.$httpmaxkey)
 					key = '';
 				else {
 					if (pos < i)
@@ -3008,9 +3279,15 @@ SP.parseEncoded = function() {
 			}
 
 			if (n === 37) {
-				if (str.charCodeAt(i + 1) === 48 && str.charCodeAt(i + 2) === 48)
-					pos = i + 3;
-				else if (is) {
+				if (str.charCodeAt(i + 1) === 48 && str.charCodeAt(i + 2) === 48) {
+					// Removes the null character
+					if (is)
+						val += str.substring(pos, i);
+					else
+						key += str.substring(pos, i);
+					i += 2;
+					pos = i + 1;
+				} else if (is) {
 					if (!decodev)
 						decodev = true;
 				} else {
@@ -3243,7 +3520,7 @@ function parseDateFormat(format, val) {
 	var tmpformat = [];
 	var prev = '';
 	var prevformat = '';
-	var allowed = { y: 1, Y: 1, M: 1, m: 1, d: 1, D: 1, H: 1, s: 1, a: 1, w: 1 };
+	var allowed = { y: 1, Y: 1, M: 1, m: 1, d: 1, D: 1, H: 1, h: 1, s: 1, a: 1, w: 1 };
 
 	for (var i = 0; i < format.length; i++) {
 
@@ -3285,19 +3562,24 @@ function parseDateFormat(format, val) {
 			dt[type[0]] = +tmp[i];
 	}
 
-	var h = dt.h || dt.H;
+	var h = dt.h == null ? dt.H : dt.h;
 
 	if (h != null) {
 		var ampm = val.match(REG_TIME);
-		if (ampm && ampm[0].toLowerCase() === 'pm')
-			h += 12;
+		if (ampm) {
+			if (ampm[0].toLowerCase() === 'pm') {
+				if (h < 12)
+					h += 12;
+			} else if (h === 12)
+				h = 0;
+		}
 	}
 
 	var y = (dt.y || dt.Y) || 0;
 	if (y < 100)
 		y += 2000;
 
-	return new Date(y, (dt.M || 1) - 1, dt.d || dt.D || 0, h || 0, dt.m || 0, dt.s || 0);
+	return new Date(y, (dt.M || 1) - 1, dt.d || dt.D || 1, h || 0, dt.m || 0, dt.s || 0);
 }
 
 SP.parseDate = function(format) {
@@ -3538,6 +3820,10 @@ SP.decrypt_uid = function(key) {
 };
 
 SP.encode = SP.safehtml = function() {
+
+	if (!REG_ENCODE.test(this))
+		return this + '';
+
 	var output = '';
 	for (var i = 0, length = this.length; i < length; i++) {
 		var c = this[i];
@@ -3615,6 +3901,8 @@ SP.isJSON = function() {
 
 	while (true) {
 		a = self[i++];
+		if (a === undefined)
+			return false;
 		if (a === ' ' || a === '\n' || a === '\r' || a === '\t')
 			continue;
 		break;
@@ -3627,7 +3915,7 @@ SP.isJSON = function() {
 		break;
 	}
 
-	return (a === '"' && b === '"') || (a === '[' && b === ']') || (a === '{' && b === '}') || (a.charCodeAt(0) > 47 && b.charCodeAt(0) < 57);
+	return (a === '"' && b === '"') || (a === '[' && b === ']') || (a === '{' && b === '}') || (a >= '0' && a <= '9' && b >= '0' && b <= '9');
 };
 
 SP.isURL = function() {
@@ -3980,7 +4268,7 @@ SP.toKeywords = function(forsearch = true, alternative = false, max_count = 200,
 	var content = this;
 	var words = (forsearch ? content.toASCII().toLowerCase().replace(REG_KEYWORD1, 'i') : content.toLowerCase()).replace(REG_KEYWORD2, ' ').split(' ');
 
-	var dic = {};
+	var dic = Object.create(null);
 	var counter = 0;
 
 	for (let w of words) {
@@ -4430,8 +4718,15 @@ NP.between = function(condition, otherwise) {
 	return otherwise;
 };
 
+// Moves the decimal point without a loss of precision (e.g. 4.35 * 100 = 434.99999999999994)
+function shiftnumber(num, count) {
+	var arr = (num + '').split('e');
+	return +(arr[0] + 'e' + ((arr[1] ? +arr[1] : 0) + (+count)));
+}
+
 NP.floor = function(decimals) {
-	return Math.floor(this * Math.pow(10, decimals)) / Math.pow(10, decimals);
+	var num = +this;
+	return isFinite(num) ? shiftnumber(Math.floor(shiftnumber(num, decimals || 0)), -(decimals || 0)) : num;
 };
 
 NP.fixed = function(decimals) {
@@ -4447,8 +4742,8 @@ NP.padRight = function(max, c) {
 };
 
 NP.round = function(precision) {
-	var m = Math.round(this + 'e' + precision);
-	return Number(m + 'e-' + precision);
+	var num = +this;
+	return isFinite(num) ? shiftnumber(Math.round(shiftnumber(num, precision || 0)), -(precision || 0)) : num;
 };
 
 NP.currency = function(currency, a, b, c) {
@@ -4646,7 +4941,7 @@ var AP = Array.prototype;
 
 AP.group = function(name) {
 
-	let groups = {};
+	let groups = Object.create(null);
 
 	for (let m of this) {
 		let key = m[name];
@@ -4716,27 +5011,43 @@ AP.quicksort = function(sort) {
 	if (arguments[1] === true || arguments[1] === 2)
 		sort += '_desc';
 
-	shellsort(self, exports.sortcomparer(sort));
-	return self;
+	return self.sort(exports.sortcomparer(sort));
 };
+
+// Reads a nested value without generating of a code, the path can be from the user input
+function sortreader(path) {
+	var arr = path.replace(REG_SORTINDEX, '.$1').split('.');
+	return function(val) {
+		for (var i = 0; i < arr.length; i++) {
+			if (val == null)
+				return;
+			val = val[arr[i]];
+		}
+		return val;
+	};
+}
 
 exports.sortcomparer = function(sort) {
 
 	var key = 'sort_' + sort;
 	var meta = F.temporary.utils[key];
+	var tmp;
 
 	if (!meta) {
 		meta = [];
 		sort = sort.replace(/\s/g, '').split(',');
 		for (var i = 0; i < sort.length; i++) {
-			var tmp = sort[i].split((/_(desc|asc)/));
-			var obj = { name: tmp[0], type: null, desc: tmp[1] === 'desc' };
+			tmp = sort[i].split(REG_SORTTYPE);
+			var obj = { name: tmp[0], desc: tmp[1] === 'desc' };
 			if (tmp[0].indexOf('.') !== -1)
-				obj.read = new Function('val', 'return val.' + tmp[0].replace(/\./g, '?.'));
+				obj.read = sortreader(tmp[0]);
 			meta.push(obj);
 		}
 		F.temporary.utils[key] = meta;
 	}
+
+	// Types are detected for each sorting separately, the same field can contain different types in different arrays
+	var types = new Array(meta.length);
 
 	return function(a, b) {
 		for (var i = 0; i < meta.length; i++) {
@@ -4744,29 +5055,32 @@ exports.sortcomparer = function(sort) {
 			var va = col.read ? col.read(a) : a[col.name];
 			var vb = col.read ? col.read(b) : b[col.name];
 
-			if (!col.type) {
+			var type = types[i];
+
+			if (!type) {
 				if (va != null)
-					col.type = va instanceof Date ? 4 : typeof(va);
+					type = va instanceof Date ? 4 : typeof(va);
 				else if (vb != null)
-					col.type = vb instanceof Date ? 4: typeof(vb);
-				switch (col.type) {
+					type = vb instanceof Date ? 4: typeof(vb);
+				switch (type) {
 					case 'string':
-						col.type = 1;
+						type = 1;
 						break;
 					case 'number':
-						col.type = 2;
+						type = 2;
 						break;
 					case 'boolean':
-						col.type = 3;
+						type = 3;
 						break;
 					case 'object':
-						col.type = 5;
+						type = 5;
 						break;
 				}
+				types[i] = type;
 			}
 
-			if (col.type) {
-				switch (col.type) {
+			if (type) {
+				switch (type) {
 
 					case 1:
 						tmp = col.desc ? COMPARER_DESC(va, vb) : COMPARER(va, vb);
@@ -4810,8 +5124,7 @@ exports.sortcomparer = function(sort) {
 
 						break;
 				}
-			} else
-				return 0;
+			}
 		}
 
 		return 0;
@@ -5092,11 +5405,7 @@ AP.limit = function(max, fn, callback, index) {
 };
 
 ArrayBuffer.prototype.toBuffer = function() {
-	var buf = Buffer.alloc(this.byteLength);
-	var view = new Uint8Array(this);
-	for (var i = 0; i < buf.length; ++i)
-		buf[i] = view[i];
-	return buf;
+	return Buffer.from(new Uint8Array(this));
 };
 
 function FileList() {
@@ -5204,7 +5513,7 @@ function queue_next(name) {
 	if (item.pending.length) {
 		var next = item.pending.shift();
 		if (next) {
-			next.running++;
+			item.running++;
 			setImmediate(queue_next_callback, next, item);
 		} else
 			item.running = 0;
@@ -5258,33 +5567,6 @@ exports.minify_html = function(val) {
 	return F.TMinificators.html(val);
 };
 
-// =============================================
-// SHELL SORT IMPLEMENTATION OF ALGORITHM
-// =============================================
-
-function _shellInsertionSort(list, length, gapSize, fn) {
-	var temp, i, j;
-	for (i = gapSize; i < length; i += gapSize ) {
-		j = i;
-		while(j > 0 && fn(list[j - gapSize], list[j]) === 1) {
-			temp = list[j];
-			list[j] = list[j - gapSize];
-			list[j - gapSize] = temp;
-			j -= gapSize;
-		}
-	}
-}
-
-function shellsort(arr, fn) {
-	var length = arr.length;
-	var gapSize = Math.floor(length / 2);
-	while(gapSize) {
-		_shellInsertionSort(arr, length, gapSize, fn);
-		gapSize = Math.floor(gapSize / 2);
-	}
-	return arr;
-}
-
 function EventEmitter2(obj) {
 	if (obj) {
 		if (!obj.emit)
@@ -5303,20 +5585,29 @@ EventEmitter2.prototype.emit = function(name, a, b, c, d, e, f, g) {
 
 	var events = self.$events[name];
 	if (events) {
+
+		// Handlers registered in the handlers below are not executed in this emit
+		var length = events.length;
 		var clean = false;
+
 		for (let fn of events) {
-			if (fn.$once)
+			if (fn.$once) {
 				clean = true;
-			fn.call(self, a, b, c, d, e, f, g);
+				break;
+			}
 		}
 
+		// "once" handlers must be removed before the execution, a handler can be registered again
 		if (clean) {
-			events = events.remove(fn => fn.$once);
-			if (events.length)
-				self.$events[name] = events;
+			let tmp = events.remove(fn => fn.$once);
+			if (tmp.length)
+				self.$events[name] = tmp;
 			else
 				delete self.$events[name];
 		}
+
+		for (let i = 0; i < length; i++)
+			events[i].call(self, a, b, c, d, e, f, g);
 	}
 
 	return self;
@@ -5387,6 +5678,8 @@ function Chunker(name, max) {
 	this.autoremove = true;
 	this.compress = true;
 	this.filename = F.path.tmp(this.filename);
+	this.waiting = [];
+	this.error = null;
 }
 
 const CHP = Chunker.prototype;
@@ -5405,9 +5698,15 @@ CHP.load = function(callback) {
 			return;
 		}
 
+		const name = F.Path.basename(self.filename);
+
 		for (let file of files) {
-			if (file.includes(self.name + '-')) {
-				self.index++;
+			if (file.startsWith(name) && file.endsWith('.chunker')) {
+				let index = file.substring(name.length, file.length - 8);
+				if (index.isNumber()) {
+					self.pages++;
+					self.index = Math.max(self.index, +index + 1);
+				}
 			}
 		}
 		callback(null, self.index);
@@ -5416,54 +5715,45 @@ CHP.load = function(callback) {
 };
 
 CHP.append = CHP.write = function(obj) {
-
 	const self = this;
 	self.stack.push(obj);
-
-	const tmp = self.stack.length;
-	if (tmp >= self.max) {
-
-		self.flushing++;
-		self.pages++;
-		self.count += tmp;
-
-		const index = (self.index++);
-
-		if (self.compress) {
-			F.Zlib.deflate(Buffer.from(JSON.stringify(self.stack), 'utf8'), function(err, buffer) {
-				F.Fs.writeFile(self.filename + index + '.chunker', buffer, () => self.flushing--);
-			});
-		} else
-			F.Fs.writeFile(self.filename + index + '.chunker', JSON.stringify(self.stack), () => self.flushing--);
-
-		self.stack = [];
-	}
-
+	self.stack.length >= self.max && chunkerflush(self);
 	return self;
 };
 
 CHP.end = function() {
 	const self = this;
-	const tmp = self.stack.length;
-	if (tmp) {
-		self.flushing++;
-		self.pages++;
-		self.count += tmp;
-
-		const index = (self.index++);
-
-		if (self.compress) {
-			F.Zlib.deflate(Buffer.from(JSON.stringify(self.stack), 'utf8'), function(err, buffer) {
-				F.Fs.writeFile(self.filename + index + '.chunker', buffer, () => self.flushing--);
-			});
-		} else
-			F.Fs.writeFile(self.filename + index + '.chunker', JSON.stringify(self.stack), () => self.flushing--);
-
-		self.stack = [];
-	}
-
+	self.stack.length && chunkerflush(self);
 	return self;
 };
+
+function chunkerflush(self) {
+
+	const filename = self.filename + (self.index++) + '.chunker';
+	const data = JSON.stringify(self.stack);
+
+	const done = function(err) {
+
+		if (err && !self.error)
+			self.error = err;
+
+		self.flushing--;
+
+		// Pending operations
+		while (!self.flushing && self.waiting.length)
+			self.waiting.shift()();
+	};
+
+	self.flushing++;
+	self.pages++;
+	self.count += self.stack.length;
+	self.stack = [];
+
+	if (self.compress)
+		F.Zlib.deflate(Buffer.from(data, 'utf8'), (err, buffer) => err ? done(err) : F.Fs.writeFile(filename, buffer, done));
+	else
+		F.Fs.writeFile(filename, data, done);
+}
 
 CHP.each = function(onItem, onEnd, indexer) {
 
@@ -5478,7 +5768,13 @@ CHP.each = function(onItem, onEnd, indexer) {
 		return onEnd && onEnd();
 
 	self.read(indexer++, function(err, items) {
-		self.percentage = Math.ceil((indexer / self.pages) * 100);
+
+		if (err) {
+			onEnd && onEnd(err);
+			return;
+		}
+
+		self.percentage = Math.ceil((indexer / self.index) * 100);
 		onItem(items, () => self.each(onItem, onEnd, indexer), indexer - 1);
 	});
 
@@ -5488,51 +5784,66 @@ CHP.each = function(onItem, onEnd, indexer) {
 CHP.read = function(index, callback) {
 	var self = this;
 
+	// Waits for writing
 	if (self.flushing) {
-		self.flushing_timeout = setTimeout(() => self.read(index, callback), 300);
-		return;
+		self.waiting.push(() => self.read(index, callback));
+		return self;
+	}
+
+	if (self.error) {
+		callback(self.error, EMPTYARRAY);
+		return self;
 	}
 
 	var filename = self.filename + index + '.chunker';
 
-	F.Fs.readFile(filename, function(err, data) {
+	var done = function(err, data) {
 
-		if (err) {
-			callback(null, EMPTYARRAY);
+		var items = err ? null : data.toString('utf8').parseJSON(true);
+		if (!items) {
+			callback(err || new Error('Invalid data in "' + filename + '"'), EMPTYARRAY);
 			return;
 		}
 
-		if (self.compress) {
-			F.Zlib.inflate(data, function(err, data) {
-				if (err) {
-					callback(null, EMPTYARRAY);
-				} else {
-					self.autoremove && F.Fs.unlink(filename, NOOP);
-					callback(null, data.toString('utf8').parseJSON(true));
-				}
-			});
-		} else {
-			self.autoremove && F.Fs.unlink(filename, NOOP);
-			callback(null, data.toString('utf8').parseJSON(true));
-		}
+		self.autoremove && F.Fs.unlink(filename, NOOP);
+		callback(null, items);
+	};
+
+	F.Fs.readFile(filename, function(err, data) {
+		if (err) {
+			// The chunk could be already removed
+			callback(err.code === 'ENOENT' ? null : err, EMPTYARRAY);
+		} else if (self.compress)
+			F.Zlib.inflate(data, done);
+		else
+			done(null, data);
 	});
 
 	return self;
 };
 
 CHP.clear = function() {
+
+	var self = this;
 	var files = [];
-	for (var i = 0; i < this.index; i++)
-		files.push(this.filename + i + '.chunker');
-	files.wait((filename, next) => F.Fs.unlink(filename, next));
-	return this;
+
+	for (var i = 0; i < self.index; i++)
+		files.push(self.filename + i + '.chunker');
+
+	var remove = () => files.wait((filename, next) => F.Fs.unlink(filename, () => next()));
+
+	// Files can't be removed before they are written
+	if (self.flushing)
+		self.waiting.push(remove);
+	else
+		remove();
+
+	return self;
 };
 
 CHP.destroy = function() {
+	this.waiting = [];
 	this.clear();
-	this.indexer = 0;
-	this.flushing = 0;
-	clearTimeout(this.flushing_timeout);
 	this.stack = null;
 	return this;
 };
@@ -6765,7 +7076,7 @@ exports.set = function(obj, path, value) {
 	if (F.temporary.utils[cachekey])
 		return F.temporary.utils[cachekey](obj, value);
 
-	if ((/__proto__|constructor|prototype|eval|function|\*|\+|;|\s|\(|\)|!/).test(path))
+	if (REG_PATHINVALID.test(path) || !REG_PATHVALID.test(path))
 		return value;
 
 	let arr = parsepath(path);
@@ -6792,7 +7103,7 @@ exports.get = function(obj, path) {
 	if (F.temporary.utils[cachekey])
 		return F.temporary.utils[cachekey](obj);
 
-	if ((/__proto__|constructor|prototype|eval|function|\*|\+|;|\s|\(|\)|!/).test(path))
+	if (REG_PATHINVALID.test(path) || !REG_PATHVALID.test(path))
 		return;
 
 	let arr = parsepath(path);
@@ -7028,7 +7339,7 @@ exports.paginate = function(page, pages, max) {
 
 	response.page = page;
 	response.count = pages;
-	response.next = (page + 1) < pages ? (page + 1) : null;
+	response.next = page < pages ? (page + 1) : null;
 	response.prev = (page - 1) > 0 ? (page - 1) : null;
 	response.first = 1;
 	response.last = pages;

@@ -68,6 +68,9 @@ tests.push('common/querybuilder-input.js');
 tests.push('common/routing-lookup.js');
 tests.push('common/controller-responses.js');
 tests.push('common/builders-fixes.js');
+tests.push('common/utils-fixes.js');
+tests.push('common/request-fixes.js');
+tests.push('common/streamers-fixes.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');
