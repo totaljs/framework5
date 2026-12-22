@@ -199,6 +199,11 @@
 - fixed `CRON()`: an error or `remove()` in the handler doesn't affect other handlers
 - improved `CRON()`: added combinations (`0-30/10`, `1,2,10-12`, `22-6`), names of months, `7` as Sunday and `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`
 - IMPORTANT: `CRON()` throws an error if the expression is not valid
+- improved performance of the watcher in `debug.js`, changes are detected via events of the file system and the regular check is used as a fallback
+- IMPORTANT: the watcher doesn't watch `public` directories, also with bundles and `livereload`
+- fixed the watcher: it ended after more restarts at once or if the application was busy, a new process is started when the old one ends
+- fixed the watcher: projects with `/public/` in the path, endless restarts with `bundles.debug`, changes made during the start and duplicated errors
+- fixed local `livereload` in the debug mode, it reloads all clients
 
 ========================
 0.0.20

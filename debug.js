@@ -47,9 +47,9 @@ module.exports.watcher = function(callback) {
 	runwatching();
 };
 
-function killapp(pid) {
+function killapp(pid, signal) {
 	try {
-		process.kill(pid, 'SIGINT');
+		process.kill(pid, signal || 'SIGINT');
 	} catch {}
 }
 
@@ -69,31 +69,25 @@ function runwatching() {
 		options = {};
 
 	var directory = process.cwd();
-	var root = directory;
 
-	var LIVERELOADCHANGE = '';
-
+	const root = directory;
 	const FILENAME = F.TUtils.getName(process.argv[1] || 'index.js');
 	const VERSION = F.version_header;
 	const REG_FILES = /(config|config-local|version|bundles\.debug|\.js|\.ts|\.py|\.resource)+$/i;
-	const REG_PUBLIC = /\/public\//i;
+	const REG_PUBLIC = /\/public(\/|$)/i;
 	const REG_INDEX = new RegExp(FILENAME.replace(/\.js$/, '') + '_.*?\\.js$');
 	const REG_EXTENSION = /\.(js|ts|py|resource|package|bundle|build|url|html)$/i;
-	const REG_CONFIG = /\/config(-local)?$/
+	const REG_CONFIG = /\/config(-local)?$/;
 	const REG_RELOAD = /\.(js|ts|py|css|html|htm|jpg|png|gif|ico|svg|webp|resource)$/i;
 	const isRELOAD = !!options.livereload;
 	const SPEED = isRELOAD ? 1000 : 1500;
+	const SPEED_IDLE = 30000;
 	const ARGV = F.TUtils.clone(process.argv);
 	const PIDNAME = FILENAME.replace(/\.(js|ts)$/, '.pid');
+	const PID = F.Path.join(root, PIDNAME);
 
 	if (isRELOAD && typeof(options.livereload) === 'string')
 		options.livereload = options.livereload.replace(/^(https|http):\/\//g, '');
-
-	function copyFile(oldname, newname, callback) {
-		var writer = F.Fs.createWriteStream(newname);
-		callback && writer.on('finish', callback);
-		F.Fs.createReadStream(oldname).pipe(writer);
-	}
 
 	function app() {
 
@@ -110,27 +104,9 @@ function runwatching() {
 				skipbundle = true;
 				F.directory = directory = F.path.join(directory, '.src');
 			}
-		} catch(e) {}
+		} catch {}
 
-		const fork = F.Child.fork;
-		const directories = [
-			F.Path.join(directory, 'controllers'),
-			F.Path.join(directory, 'definitions'),
-			F.Path.join(directory, 'extensions'),
-			F.Path.join(directory, 'modules'),
-			F.Path.join(directory, 'models'),
-			F.Path.join(directory, 'schemas'),
-			F.Path.join(directory, 'actions'),
-			F.Path.join(directory, 'resources'),
-			F.Path.join(directory, 'source'),
-			F.Path.join(directory, 'workers'),
-			F.Path.join(directory, 'middleware'),
-			F.Path.join(directory, 'bundles'),
-			F.Path.join(directory, 'transforms'),
-			F.Path.join(directory, 'startup'),
-			F.Path.join(directory, 'plugins')
-		];
-
+		const directories = ['controllers', 'definitions', 'extensions', 'modules', 'models', 'schemas', 'actions', 'resources', 'source', 'workers', 'middleware', 'bundles', 'transforms', 'startup', 'plugins'].map(name => F.Path.join(directory, name));
 		const SRC = F.Path.join(directory, '.src');
 		const prefix = '--------> ';
 
@@ -145,19 +121,35 @@ function runwatching() {
 		}
 
 		var WS = null;
-		var files = {};
-		var sizes = {};
-		var force = false;
-		var changes = [];
 		var app = null;
-		var status = Meta.callback ? 1 : 0;
-		var pid = '';
-		var isloaded = false;
-		var skiprestart = false;
 		var isbundle = false;
 		var ignore = {};
+
+		// Files
+		var files = null;    // { filename: mtime }
+		var pending = {};    // { filename: state }, changed files that wait for the next check
+		var changes = [];
 		var counter = 0;
 		var speed = isRELOAD ? 1000 : 4000;
+		var timer = null;
+		var isscanning = false;
+		var isagain = false;
+
+		// Events from the file system
+		var watchers = {};
+		var eventtime = 0;
+		var isreliable = false;
+
+		// Application
+		var isstopping = false;
+		var stoptimeout = null;
+		var isfirstready = true;
+		var begintime = 0;
+		var starttime = 0;
+		var readytime = 0;
+		var startupchanges = {};
+		var startupcounter = {};
+		var lastchange = '';
 
 		ignore['/' + PIDNAME] = 1;
 		ignore['/debug.pid'] = 1;
@@ -180,7 +172,7 @@ function runwatching() {
 					F.console = NOOP;
 					F.route('SOCKET / @text', function($) {
 						$.autodestroy(() => WS = null);
-						WS = self;
+						WS = $;
 					});
 					var port = typeof(options.livereload) === 'number' ? options.livereload : 35729;
 					F.directory = tmppath;
@@ -194,215 +186,279 @@ function runwatching() {
 			try {
 				F.Fs.statSync(F.path.root('bundles'));
 				isbundle = true;
-			} catch(e) {}
+			} catch {}
 		}
 
-		if (isbundle || isRELOAD) {
-			directories.push(F.Path.join(directory, 'public'));
+		if (isbundle || isRELOAD)
 			directories.push(F.Path.join(directory, 'views'));
-		}
 
 		function onFilter(path, isdir) {
-			var p = path.substring(directory.length);
 
-			if (isbundle)
-				return isdir ? SRC !== path : !ignore[p];
+			var p = normalize(path.substring(directory.length));
 
-			if (isRELOAD)
-				return isdir ? true : REG_RELOAD.test(path);
+			// Public files are never watched
+			if (REG_PUBLIC.test(p))
+				return false;
 
 			if (isdir)
 				return true;
 
-			if (!REG_PUBLIC.test(path) && (REG_CONFIG.test(path) || REG_EXTENSION.test(path)))
-				return true;
+			if (isbundle)
+				return !ignore[p];
 
-			return false;
+			if (isRELOAD)
+				return REG_RELOAD.test(p);
+
+			return REG_CONFIG.test(p) || REG_EXTENSION.test(p);
 		}
 
-		function skiproot(filename) {
-			if (filename.substring(filename.length - 3) === '.js') {
-				for (var i = 0; i < filename.length - 3; i++) {
-					if (filename[i] === '/' || filename[i] === '\\')
-						return;
-				}
-				return true;
-			}
-		}
-
-		function onComplete(f) {
-
-			F.Fs.readdir(directory, function(err, arr) {
-
-				var length = arr.length;
-				for (var i = 0; i < length; i++) {
-					var name = arr[i];
-					if (name !== FILENAME && !REG_INDEX.test(name) && REG_FILES.test(name) && !skiproot(name))
-						f.push(name);
-				}
-
-				length = f.length;
-
-				for (var i = 0; i < length; i++) {
-					var name = f[i];
-					if (files[name] === undefined)
-						files[name] = isloaded ? 0 : null;
-				}
-
-				refresh();
-			});
+		// JavaScript files in the root are not watched
+		function onFilterRoot(name) {
+			return name !== FILENAME && !REG_INDEX.test(name) && REG_FILES.test(name) && !name.endsWith('.js');
 		}
 
 		function livereload(filename) {
 			isRELOAD && setTimeout2('livereload', (filename) => WS && WS.send(filename || 'unknown'), 500, null, filename);
 		}
 
-		function isViewPublic(filename) {
+		function isview(name) {
+			return (isbundle || isRELOAD) && name.startsWith('/views/');
+		}
 
-			if (!isbundle && !isRELOAD)
-				return false;
+		function makestamp(type) {
+			return '--- ' + type + ' --- [ ' + new Date().format('yyyy-MM-dd HH:mm:ss') + ' ] ';
+		}
 
-			var fn = filename.substring(directory.length);
-			var index = fn.indexOf('/', 1);
-			var dir = fn.substring(0, index + 1);
+		function schedule(delay) {
+			timer && clearTimeout(timer);
+			timer = setTimeout(scan, delay);
+		}
 
-			if (dir === F.config.directory_themes) {
-				index = fn.indexOf('/', index + 1);
-				dir = fn.substring(index, fn.indexOf('/', index + 1) + 1);
+		// Events only speed up the check of files, they aren't available on all disks (e.g. network)
+		function onevent(path, isroot, type, name) {
+
+			if (name) {
+
+				let filename = F.Path.join(path, name + '');
+
+				// The directory could be created again
+				if (type === 'rename' && watchers[filename])
+					unwatch(filename);
+
+				if (isroot) {
+					if (!onFilterRoot(name + '') && !directories.includes(filename))
+						return;
+				} else if (!onFilter(filename, (name + '').indexOf('.') === -1))
+					return;
 			}
 
-			return dir === '/views/' || dir === '/public/' ? fn : '';
+			eventtime = Date.now();
+
+			if (isscanning)
+				isagain = true;
+			else
+				schedule(100);
 		}
 
-		function makestamp() {
-			return '--- # --- [ ' + new Date().format('yyyy-MM-dd HH:mm:ss') + ' ] ';
+		function unwatch(path) {
+			let watcher = watchers[path];
+			delete watchers[path];
+			try {
+				watcher.close();
+			} catch {}
 		}
 
-		function refresh() {
+		function watch(dirs) {
 
-			var reload = false;
-			LIVERELOADCHANGE = '';
+			let current = new Set();
 
-			Object.keys(files).wait(function(filename, next) {
+			for (let path of [directory].concat(directories, dirs)) {
 
-				F.Fs.stat(filename, function(err, stat) {
-					var stamp = makestamp();
-					if (err) {
-						delete files[filename];
-						var tmp = isViewPublic(filename);
-						LIVERELOADCHANGE = normalize(filename.replace(directory, ''));
-						var log = stamp.replace('#', 'REM') + prefix + LIVERELOADCHANGE;
-						if (tmp) {
-							if (isbundle) {
-								F.Fs.unlinkSync(F.Path.join(SRC, tmp));
-								console.log(log);
-							}
-							reload = true;
-						} else {
-							changes.push(log);
-							force = true;
-						}
-					} else {
+				if (path.endsWith(F.Path.sep))
+					path = path.substring(0, path.length - 1);
 
-						var ticks = stat.mtime.getTime();
-						if (files[filename] != null && files[filename] !== ticks) {
+				current.add(path);
 
-							// Check filesize
-							let size = sizes[filename] || 0;
-							if (!size || size != stat.size) {
+				if (watchers[path])
+					continue;
 
-								// This is because the file can only be copied slowly via the network.
-								if (size < stat.size) {
-									// Reload round for this file
-									sizes[filename] = stat.size;
-									next();
-									return;
-								}
-							}
+				try {
+					let watcher = F.Fs.watch(path, (type, name) => onevent(path, path === directory, type, name));
+					watcher.on('error', () => watchers[path] === watcher && unwatch(path));
+					watchers[path] = watcher;
+				} catch {
+					// The directory doesn't exist or the limit of the system is exceeded
+				}
+			}
 
-							if (filename.endsWith('.bundle') && files[filename.replace(/\.bundle$/, '.url')]) {
-								// Bundle from URL address
-								files[filename] = ticks;
-								reload = true;
-								next();
-								return;
-							}
+			for (let path in watchers)
+				!current.has(path) && unwatch(path);
+		}
 
-							if (options.threads && filename.substring(directory.length).indexOf('/threads/') !== -1 && files[filename]) {
-								files[filename] = ticks;
-								next();
-								return;
-							}
-
-							LIVERELOADCHANGE = normalize(filename.replace(directory, ''));
-
-							var log = stamp.replace('#', files[filename] === 0 ? 'ADD' : 'UPD') + prefix + LIVERELOADCHANGE;
-							if (files[filename]) {
-								delete sizes[filename];
-								var tmp = isViewPublic(filename);
-								if (tmp) {
-									var skip = true;
-									if (isbundle) {
-										if (filename.lastIndexOf('--') === -1)
-											copyFile(filename, F.Path.join(SRC, tmp));
-										else
-											skip = false;
-									}
-									if (skip) {
-										files[filename] = ticks;
-										reload = true;
-										next();
-										return;
-									}
-								}
-							}
-
-							changes.push(log);
-							force = true;
-						}
-						files[filename] = ticks;
-					}
-
-					next();
+		function scan() {
+			timer = null;
+			isscanning = true;
+			counter++;
+			F.TUtils.ls2(directories, function(arr, dirs) {
+				F.Fs.readdir(directory, function(err, names) {
+					(names || []).filter(onFilterRoot).wait(function(name, next) {
+						let filename = F.Path.join(directory, name);
+						F.Fs.stat(filename, function(err, stats) {
+							if (!err && !stats.isDirectory())
+								arr.push({ filename: filename, stats: stats });
+							next();
+						});
+					}, () => compare(arr, dirs));
 				});
-			}, function() {
+			}, onFilter);
+		}
 
-				isloaded = true;
+		// The change must be the same in two checks because the file can only be copied slowly via the network
+		function iscomplete(filename, state) {
+			if (pending[filename] === state) {
+				delete pending[filename];
+				return true;
+			}
+			pending[filename] = state;
+			return false;
+		}
 
-				if (status !== 1 || !force) {
+		function compare(arr, dirs) {
 
-					// Due to bundes/*.url
-					if (status === 2) {
-						status = 1;
-						force = false;
-						changes.length = 0;
+			let current = {};
+			let reload = '';
+			let force = false;
+			let changed = false;
+
+			for (let item of arr)
+				current[item.filename] = item.stats;
+
+			if (files) {
+
+				let onchange = function(type, filename, stats) {
+
+					changed = true;
+
+					if (stats)
+						files[filename] = stats.mtime.getTime();
+					else
+						delete files[filename];
+
+					let name = normalize(filename.substring(directory.length));
+
+					// Bundle from URL address
+					if (stats && filename.endsWith('.bundle') && current[filename.replace(/\.bundle$/, '.url')]) {
+						reload = name;
+						return;
 					}
 
-					reload && livereload(LIVERELOADCHANGE);
-					if (counter % 150 === 0)
-						speed = isRELOAD ? 3000 : (counter % 750 === 0 ? 30000 : 6000);
+					if (type === 'UPD' && options.threads && name.indexOf('/threads/') !== -1)
+						return;
 
-					setTimeout(refresh_directory, speed);
-					return;
+					// Files in the root
+					let log = prefix + (name.lastIndexOf('/') === 0 ? name.substring(1) : name);
+
+					if (isview(name)) {
+
+						if (type === 'REM') {
+							if (isbundle) {
+								F.Fs.unlink(F.Path.join(SRC, name), NOOP);
+								console.log(makestamp(type) + log);
+							}
+							reload = name;
+							return;
+						}
+
+						if (type === 'UPD' && (!isbundle || name.lastIndexOf('--') === -1)) {
+							isbundle && F.Fs.copyFile(filename, F.Path.join(SRC, name), err => err && console.log(err));
+							reload = name;
+							return;
+						}
+					}
+
+					// Files created by the application in each start would restart the application endlessly
+					if (isstartup(stats ? stats.mtime.getTime() : Date.now())) {
+						startupchanges[filename] = 1;
+						startupcounter[filename] = (startupcounter[filename] || 0) + 1;
+						if (startupcounter[filename] > 3) {
+							console.log(makestamp('IGN') + log);
+							return;
+						}
+					} else
+						delete startupcounter[filename];
+
+					changes.push(makestamp(type) + log);
+					lastchange = name;
+					force = true;
+				};
+
+				for (let filename in current) {
+					let stats = current[filename];
+					let ticks = stats.mtime.getTime();
+					if (files[filename] === ticks)
+						delete pending[filename];
+					else if (iscomplete(filename, ticks + ':' + stats.size))
+						onchange(files[filename] === undefined ? 'ADD' : 'UPD', filename, stats);
 				}
 
-				restart();
+				for (let filename in files) {
+					if (!current[filename] && iscomplete(filename, 'REM'))
+						onchange('REM', filename);
+				}
+
+				for (let filename in pending) {
+					if (!current[filename] && files[filename] === undefined)
+						delete pending[filename];
+				}
+
+			} else {
+				files = {};
+				for (let filename in current)
+					files[filename] = current[filename].mtime.getTime();
+			}
+
+			watch(dirs);
+			isscanning = false;
+
+			let isevent = Date.now() - eventtime < 10000;
+
+			if (changed) {
 				counter = 0;
+				isreliable = isevent;
+			}
+
+			if (force) {
 				speed = SPEED;
-				setTimeout(refresh_directory, speed);
-
-				var length = changes.length;
-				for (var i = 0; i < length; i++)
-					console.log(changes[i]);
-
+				restart();
+				for (let change of changes)
+					console.log(change);
 				changes.length = 0;
-				force = false;
-			}, 3);
+			} else if (reload)
+				livereload(reload);
+
+			if (isagain) {
+				isagain = false;
+				schedule(100);
+				return;
+			}
+
+			for (let filename in pending) {
+				schedule(isevent ? 300 : SPEED);
+				return;
+			}
+
+			// Long-term unchanged projects are checked occasionally due to performance
+			if (counter >= 750)
+				speed = SPEED_IDLE;
+			else if (counter >= 150)
+				speed = isRELOAD ? 3000 : 6000;
+
+			schedule(isreliable ? SPEED_IDLE : speed);
 		}
 
-		function refresh_directory() {
-			counter++;
-			F.TUtils.ls(directories, onComplete, onFilter);
+		// "begintime" is a start of the first process in a row if they were stopped during their starts
+		function isstartup(time) {
+			return !!app && time >= begintime && (readytime ? time < readytime + 2000 : time < starttime + 15000);
 		}
 
 		function restart() {
@@ -415,30 +471,32 @@ function runwatching() {
 				return;
 			}
 
-			if (app !== null) {
-				try
-				{
-					skiprestart = true;
-					killapp(app.pid);
-				} catch {}
-				app = null;
-				// The inspector's port needs a moment to be released
-				if (options.inspector) {
-					setTimeout(restart, 1000);
-					return;
-				}
+			if (!app) {
+				start();
+				return;
 			}
+
+			// A new process is started when the old one ends, otherwise the port can be still in use
+			if (!isstopping) {
+				let current = app;
+				isstopping = true;
+				stoptimeout = setTimeout(() => killapp(current.pid, 'SIGKILL'), 5000);
+				killapp(current.pid);
+			}
+		}
+
+		function start() {
 
 			var arr = ARGV.slice(2);
 			var port = arr.pop();
 
 			if (process.execArgv.indexOf('--debug') !== -1 || options.debugger) {
-				var key = '--debug=' + (options.debugger || 40894);
+				let key = '--debug=' + (options.debugger || 40894);
 				process.execArgv.indexOf(key) === -1 && process.execArgv.push(key);
 			}
 
 			if (process.execArgv.indexOf('--inspect') !== -1 || options.inspector) {
-				var key = '--inspect=' + (options.inspector || 9229);
+				let key = '--inspect=' + (options.inspector || 9229);
 				process.execArgv.indexOf(key) === -1 && process.execArgv.push(key);
 			}
 
@@ -448,38 +506,65 @@ function runwatching() {
 				arr.push('--restart');
 
 			port && arr.push(port);
-			app = fork(F.Path.join(root, FILENAME), arr);
 
-			app.on('message', function(msg) {
+			let now = Date.now();
+
+			if (readytime ? now >= readytime + 2000 : now >= starttime + 15000) {
+				begintime = now;
+				for (let key in startupcounter) {
+					if (!startupchanges[key])
+						delete startupcounter[key];
+				}
+			}
+
+			startupchanges = {};
+			starttime = now;
+			readytime = 0;
+
+			const child = app = F.Child.fork(F.Path.join(root, FILENAME), arr);
+
+			child.on('message', function(msg) {
+
+				if (child !== app)
+					return;
+
 				switch (msg) {
 					case 'total:eaddrinuse':
 						process.exit(1);
 						break;
 					case 'total:restart':
-						console.log(makestamp().replace('#', 'RES'));
-						restart();
+						if (!isstopping) {
+							console.log(makestamp('RES'));
+							restart();
+						}
 						break;
 					case 'total:ready':
-						if (status === 0)
-							app.send('total:debug');
-						status = 2;
-						livereload(LIVERELOADCHANGE);
+						readytime = Date.now();
+						if (isfirstready) {
+							isfirstready = false;
+							child.send('total:debug');
+						} else
+							livereload(lastchange);
 						break;
 				}
 			});
 
-			app.on('exit', function() {
+			child.on('exit', function() {
+
+				if (child !== app)
+					return;
+
+				app = null;
 
 				// checks unexpected exit
-				if (skiprestart === false) {
-					app = null;
+				if (!isstopping) {
 					process.exit(1);
 					return;
 				}
 
-				skiprestart = false;
-				if (status === 255)
-					app = null;
+				isstopping = false;
+				clearTimeout(stoptimeout);
+				start();
 			});
 
 			F.emit('$watcher', app);
@@ -495,51 +580,66 @@ function runwatching() {
 				return;
 
 			process.isending = true;
-			F.Fs.unlink(pid, noop);
 
-			if (app === null) {
-				process.exit(0);
-				return;
+			// The file can belong to a newer watcher
+			if (readpid() === process.pid) {
+				try {
+					F.Fs.unlinkSync(PID);
+				} catch {}
 			}
 
-			skiprestart = true;
-			killapp(app.pid);
-			app = null;
+			if (app) {
+				killapp(app.pid);
+				app = null;
+			}
+
 			process.exit(0);
 		}
 
-		function noop() {}
-
 		if (process.pid > 0) {
-
 			!Meta.callback && console.log(prefix.substring(8) + 'Total.js watcher PID: ' + process.pid + ' (v' + VERSION + ')');
+			F.Fs.writeFileSync(PID, process.pid + '');
 
-			pid = F.Path.join(directory, PIDNAME);
-			F.Fs.writeFileSync(pid, process.pid + '');
-
-			setInterval(function() {
-				F.Fs.stat(pid, function(err) {
-					if (err) {
-						F.Fs.unlink(pid, noop);
-						if (app !== null) {
-							skiprestart = true;
-							killapp(app.pid);
-						}
-						process.exit(0);
-					}
-				});
-			}, 4000);
+			// Ends if the file is removed or if it belongs to a newer watcher
+			setInterval(() => readpid() !== process.pid && end(), 4000);
 		}
 
 		restart();
-		refresh_directory();
+		scan();
 		F.restart = restart;
 	}
 
-	var filename = F.Path.join(process.cwd(), PIDNAME);
-	if (F.Fs.existsSync(filename)) {
-		F.Fs.unlinkSync(filename);
-		setTimeout(app, 3500);
+	function readpid() {
+		try {
+			return +F.Fs.readFileSync(PID, 'utf8');
+		} catch {
+			return 0;
+		}
+	}
+
+	function isrunning(pid) {
+		try {
+			process.kill(pid, 0);
+			return true;
+		} catch (e) {
+			return e.code === 'EPERM';
+		}
+	}
+
+	// Waits for the end of the previous watcher (it checks the file every 4 seconds)
+	function wait(pid, count) {
+		if (!isrunning(pid))
+			setTimeout(app, 500);
+		else if (count)
+			setTimeout(wait, 200, pid, count - 1);
+		else
+			app();
+	}
+
+	var pid = readpid();
+	if (pid && pid !== process.pid && isrunning(pid)) {
+		F.Fs.unlinkSync(PID);
+		wait(pid, 25);
 	} else
 		app();
 }
@@ -556,7 +656,6 @@ function init() {
 		return;
 	}
 
-	process.on('uncaughtException', e => e.toString().indexOf('ESRCH') == -1 && console.log(e));
 	process.title = 'total: debug';
 
 	if (Meta.isWatcher) {
