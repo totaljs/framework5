@@ -12,7 +12,35 @@ const GZIP_FILE = { memLevel: 9 };
 
 const REG_CLEAN = /^[\s]+|[\s]+$/g;
 
+const ERR_ID = 'Invalid file ID';
+const ERR_INVALID = 'Invalid file';
+const ERR_HEADER = 'Too large meta data of the file (a header with "name" and "custom" can have max. ' + HEADERSIZE + ' bytes)';
+
+// Max. count of changes in one batch of the log
+const LOGLIMIT = 500;
+
 var CONCAT = [null, null];
+var TMPCOUNTER = 0;
+
+// The ID is a part of the filename: with a path separator it could point to a file out of the storage
+// It returns "true" when the ID is refused
+function invalidid(id, callback) {
+	id = id == null ? '' : (id + '');
+	if (id && id.indexOf('/') === -1 && id.indexOf('\\') === -1 && id.indexOf('\0') === -1)
+		return false;
+	callback && setImmediate(callback, new Error(ERR_ID));
+	return true;
+}
+
+// Creates a header of the file, it returns "null" when the meta data is larger than the header
+function makeheader(meta) {
+	var json = JSON.stringify(meta);
+	if (Buffer.byteLength(json) > HEADERSIZE)
+		return null;
+	var header = Buffer.alloc(HEADERSIZE, ' ');
+	header.write(json);
+	return header;
+}
 
 function FileStorage(name, directory) {
 
@@ -28,6 +56,11 @@ function FileStorage(name, directory) {
 	t.size = 0;
 	t.ext = '.file';
 	t.pause = false;
+
+	// Changes of the log
+	t.logpending = new Map();
+	t.logbusy = false;
+	t.loglock = false;
 
 	t.retrysave = function(id, name, filename, callback, custom, expire, headers) {
 		t._save(id, name, filename, callback, custom, expire, headers);
@@ -52,14 +85,102 @@ FP.storage = function(value) {
 
 FP.count = function(callback) {
 	var self = this;
-	NOSQL(self.logger).scalar('sum', 'size').callback(function(err, response) {
-		response.size = response.sum;
-		self.size = response.size;
-		self.total = response.count;
-		response.sum = undefined;
-		callback && callback(err, response);
+	if (callback)
+		return self._count(callback);
+	else
+		return new Promise((resolve, reject) => self._count((err, res) => err ? reject(err) : resolve(res)));
+};
+
+FP._count = function(callback) {
+	var self = this;
+	var table = 'nosql/' + self.logger;
+	DATA.scalar(table, 'sum', 'size').callback(function(err, sum) {
+
+		if (err) {
+			callback(err);
+			return;
+		}
+
+		DATA.count(table).callback(function(err, count) {
+
+			if (err) {
+				callback(err);
+				return;
+			}
+
+			self.size = (sum && sum.value) || 0;
+			self.total = (count && count.count) || 0;
+			callback(null, { size: self.size, count: self.total });
+		});
 	});
 	return self;
+};
+
+// Writes a change to the log
+// meta {Object} a new record, "null" removes the record
+// replace {Boolean} the log can contain a previous record of the ID
+// Changes are written one after another through NoSQL, so they can't overwrite each other
+FP.log = function(id, meta, replace) {
+	var self = this;
+	var prev = self.logpending.get(id);
+	self.logpending.set(id, { meta: meta, replace: replace || !meta || (prev ? prev.replace : false) });
+	self.logflush();
+};
+
+FP.logflush = function() {
+
+	var self = this;
+
+	if (self.logbusy || self.loglock || !self.logpending.size)
+		return;
+
+	self.logbusy = true;
+
+	var db = NOSQL(self.logger);
+	var remove = [];
+	var insert = [];
+	var count = 0;
+
+	for (let [key, item] of self.logpending) {
+
+		self.logpending.delete(key);
+
+		item.replace && remove.push(key);
+		item.meta && insert.push(item.meta);
+
+		if (++count === LOGLIMIT)
+			break;
+	}
+
+	var done = function() {
+		self.logbusy = false;
+		self.logflush();
+	};
+
+	var append = function() {
+		if (insert.length)
+			insert.wait((meta, next) => db.insert(meta).callback(() => next()), done, insert.length);
+		else
+			done();
+	};
+
+	if (remove.length)
+		db.remove().in('id', remove).callback(append);
+	else
+		append();
+};
+
+// Updates counters, "prev" is a size of the replaced/removed file (with the header) or "null"
+FP.recount = function(size, prev) {
+	var self = this;
+	if (size != null) {
+		self.total++;
+		self.size += size;
+	}
+	if (prev != null) {
+		self.total = Math.max(0, self.total - 1);
+		self.size = Math.max(0, self.size - Math.max(0, prev - HEADERSIZE));
+	}
 };
 
 FP.makedirectory = function(id) {
@@ -113,6 +234,9 @@ FP.save = FP.insert = function(id, name, filename, custom, callback, expire, hea
 FP._save = function(id, name, filename, callback, custom, expire, headers) {
 
 	let self = this;
+
+	if (invalidid(id, callback))
+		return self;
 
 	if (self.pause) {
 		setTimeout(self.retrysave, 500, id, name, filename, callback, custom, expire, headers);
@@ -198,14 +322,14 @@ FP.saveforce = function(id, name, filename, filenameto, callback, custom, expire
 
 	var isbuffer = filename instanceof Buffer;
 	var self = this;
-	var header = Buffer.alloc(HEADERSIZE, ' ');
 	var reader = isbuffer ? null : filename instanceof F.Stream.Readable ? filename : F.Fs.createReadStream(filename);
-	var writer = F.Fs.createWriteStream(filenameto);
+
+	// The content is written to a temporary file which is renamed when it's complete:
+	// a reader never sees an incomplete file and a failed save keeps the previous file
+	var filenametmp = filenameto + '.' + process.pid + '_' + (TMPCOUNTER++) + '.tmp';
 	var ext = F.TUtils.getExtension(name);
 	var meta = { name: name, size: 0, ext: ext, custom: custom, type: F.TUtils.contentTypes[ext] };
 	var tmp;
-
-	writer.write(header, 'binary');
 
 	if (IMAGES[meta.ext]) {
 		if (isbuffer) {
@@ -245,54 +369,113 @@ FP.saveforce = function(id, name, filename, filenameto, callback, custom, expire
 		}
 	}
 
-	if (isbuffer) {
-		writer.end(filename);
-	} else {
-		reader.pipe(writer);
-		if (typeof(filename) !== 'string')
-			reader.resume();
-	}
+	var fail = function(err) {
+		F.Fs.unlink(filenametmp, () => callback(err));
+	};
 
-	F.cleanup(writer, function() {
+	// Creates a header, the size of the content must be known
+	var prepare = function(size) {
 
-		F.Fs.open(filenameto, 'r+', function(err, fd) {
+		if (tmp) {
+			meta.width = tmp.width;
+			meta.height = tmp.height;
+		}
+
+		meta.size = size;
+		meta.date = NOW = new Date();
+
+		if (expire)
+			meta.expire = NOW.add(expire);
+
+		if (meta.name.length > 250)
+			meta.name = meta.name.substring(0, 250);
+
+		return makeheader(meta);
+	};
+
+	// Closes the complete temporary file and replaces the current file
+	var finish = function(fd, err) {
+		F.Fs.close(fd, function() {
 
 			if (err) {
-				// Unhandled error
+				fail(err);
+				return;
+			}
+
+			F.Fs.lstat(filenameto, function(err, prev) {
+				F.Fs.rename(filenametmp, filenameto, function(err) {
+
+					if (err) {
+						fail(err);
+						return;
+					}
+
+					meta.id = id;
+					self.recount(meta.size, prev ? prev.size : null);
+					self.log(id, F.TUtils.clone(meta), !!prev);
+					callback(null, meta);
+				});
+			});
+		});
+	};
+
+	var header;
+
+	if (isbuffer) {
+
+		// The size is known, so the header is written together with the content
+		header = prepare(filename.length);
+
+		if (!header) {
+			callback(new Error(ERR_HEADER));
+			return;
+		}
+
+		F.Fs.open(filenametmp, 'w', function(err, fd) {
+
+			if (err) {
 				callback(err);
 				return;
 			}
 
-			if (tmp) {
-				meta.width = tmp.width;
-				meta.height = tmp.height;
-			}
-
-			meta.size = writer.bytesWritten - HEADERSIZE;
-			meta.date = NOW = new Date();
-
-			if (expire)
-				meta.expire = NOW.add(expire);
-
-			self.total++;
-			self.size += meta.size;
-
-			if (meta.name.length > 250)
-				meta.name = meta.name.substring(0, 250);
-
-			header.write(JSON.stringify(meta));
-
-			// Update header
-			F.Fs.write(fd, header, 0, header.length, 0, function(err) {
-				if (err) {
-					callback(err);
-					F.Fs.close(fd, NOOP);
-				} else {
-					meta.id = id;
-					F.Fs.appendFile(self.logger, JSON.stringify(meta) + '\n', NOOP);
-					F.Fs.close(fd, () => callback(null, meta));
-				}
+			F.Fs.writev(fd, [header, filename], function(err, bytes) {
+				if (!err && bytes < HEADERSIZE + filename.length) {
+					// The system can write less data than requested
+					if (bytes < HEADERSIZE)
+						finish(fd, new Error('The file could not be written'));
+					else
+						F.Fs.writeFile(fd, filename.subarray(bytes - HEADERSIZE), err => finish(fd, err));
+				} else
+					finish(fd, err);
 			});
+		});
+
+		return;
+	}
+
+	var writer = F.Fs.createWriteStream(filenametmp);
+	writer.write(Buffer.alloc(HEADERSIZE, ' '));
+
+	// It handles errors of both streams and calls the callback only once
+	F.Stream.pipeline(reader, writer, function(err) {
+
+		if (err) {
+			fail(err);
+			return;
+		}
+
+		header = prepare(writer.bytesWritten - HEADERSIZE);
+
+		if (!header) {
+			fail(new Error(ERR_HEADER));
+			return;
+		}
+
+		F.Fs.open(filenametmp, 'r+', function(err, fd) {
+			if (err)
+				fail(err);
+			else
+				F.Fs.write(fd, header, 0, header.length, 0, err => finish(fd, err));
 		});
 	});
 };
@@ -308,6 +491,9 @@ FP.read = function(id, callback, nostream) {
 FP._read = function(id, callback, nostream) {
 
 	var self = this;
+
+	if (invalidid(id, callback))
+		return self;
 
 	if (self.pause) {
 		setTimeout(self.retryread, 500, id, callback, nostream);
@@ -334,11 +520,8 @@ FP._read = function(id, callback, nostream) {
 
 			var str = buffer.toString('utf8').replace(REG_CLEAN, '');
 			if (!str) {
-				// Invalid file
-				F.Fs.close(fd, function() {
-					if (buffer.length === HEADERSIZE)
-						F.Fs.unlink(filename, NOOP);
-				});
+				// Invalid file, reading can't remove it
+				F.Fs.close(fd, NOOP);
 				callback('File not found');
 				return;
 			}
@@ -361,7 +544,8 @@ FP._read = function(id, callback, nostream) {
 			if (!nostream) {
 				F.stats.performance.open++;
 				meta.stream = F.Fs.createReadStream(filename, { fd: fd, start: HEADERSIZE });
-				F.cleanup(meta.stream, () => F.Fs.close(fd, NOOP));
+				// The stream closes the descriptor
+				F.cleanup(meta.stream, NOOP);
 			} else
 				F.Fs.close(fd, NOOP);
 
@@ -393,6 +577,9 @@ FP._clone = function(id, newid, callback) {
 
 	var self = this;
 
+	if (invalidid(id, callback) || invalidid(newid, callback))
+		return self;
+
 	if (self.pause) {
 		setTimeout(self._clone.bind(self), 500, id, newid, callback);
 		return self;
@@ -421,11 +608,8 @@ FP._clone = function(id, newid, callback) {
 
 			var str = buffer.toString('utf8').replace(REG_CLEAN, '');
 			if (!str) {
-				// Invalid file
-				F.Fs.close(fd, function() {
-					if (buffer.length === HEADERSIZE)
-						F.Fs.unlink(filename, NOOP);
-				});
+				// Invalid file, reading can't remove it
+				F.Fs.close(fd, NOOP);
 				callback('File not found');
 				return;
 			}
@@ -448,28 +632,33 @@ FP._clone = function(id, newid, callback) {
 			var directory = self.makedirectory(newid);
 			var filenamenew = F.Path.join(directory, newid + '.file');
 
-			if (self.cache[directory]) {
-				F.Fs.copyFile(filename, filenamenew, function(err) {
-					if (!err)
-						F.Fs.appendFile(self.logger, JSON.stringify(meta) + '\n', NOOP);
-					callback && callback(err, meta);
-				});
-			} else {
-				F.Fs.mkdir(directory, MKDIR, function(err) {
-
-					if (err) {
-						callback(err);
-						return;
-					}
-
-					self.cache[directory] = 1;
+			var copy = function() {
+				F.Fs.lstat(filenamenew, function(err, prev) {
 					F.Fs.copyFile(filename, filenamenew, function(err) {
-						if (!err)
-							F.Fs.appendFile(self.logger, JSON.stringify(meta) + '\n', NOOP);
+						if (!err) {
+							self.recount(meta.size, prev ? prev.size : null);
+							self.log(newid, F.TUtils.clone(meta), !!prev);
+						}
 						callback && callback(err, meta);
 					});
 				});
+			};
+
+			if (self.cache[directory]) {
+				copy();
+				return;
 			}
+
+			F.Fs.mkdir(directory, MKDIR, function(err) {
+
+				if (err) {
+					callback(err);
+					return;
+				}
+
+				self.cache[directory] = 1;
+				copy();
+			});
 
 		});
 	});
@@ -486,6 +675,9 @@ FP.copy = function(id, path, callback) {
 FP._copy = function(id, path, callback) {
 
 	var self = this;
+
+	if (invalidid(id, callback))
+		return self;
 
 	if (self.pause) {
 		setTimeout(self._copy.bind(self), 500, id, path, callback);
@@ -513,11 +705,8 @@ FP._copy = function(id, path, callback) {
 
 			var str = buffer.toString('utf8').replace(REG_CLEAN, '');
 			if (!str) {
-				// Invalid file
-				F.Fs.close(fd, function() {
-					if (buffer.length === HEADERSIZE)
-						F.Fs.unlink(filename, NOOP);
-				});
+				// Invalid file, reading can't remove it
+				F.Fs.close(fd, NOOP);
 				callback('File not found');
 				return;
 			}
@@ -542,12 +731,8 @@ FP._copy = function(id, path, callback) {
 			var reader = F.Fs.createReadStream(filename, { fd: fd, start: HEADERSIZE });
 			var writer = F.Fs.createWriteStream(path.includes('.') ? path : F.Path.join(path, meta.name));
 
-			reader.pipe(writer);
-
-			CLEANUP(reader, function() {
-				callback(err, meta);
-				F.Fs.close(fd, NOOP);
-			});
+			// The reader closes the descriptor
+			F.Stream.pipeline(reader, writer, err => err ? callback(err) : callback(null, meta));
 
 		});
 	});
@@ -565,6 +750,9 @@ FP._readbuffer = function(id, callback) {
 
 	var self = this;
 
+	if (invalidid(id, callback))
+		return self;
+
 	if (self.pause) {
 		setTimeout(self._readbuffer.bind(self), 500, id, callback);
 		return self;
@@ -572,42 +760,27 @@ FP._readbuffer = function(id, callback) {
 
 	var filename = F.Path.join(self.makedirectory(id), id + '.file');
 	F.stats.performance.open++;
-	F.Fs.open(filename, 'r', function(err, fd) {
+
+	// The whole file is needed, so it's read at once
+	F.Fs.readFile(filename, function(err, buffer) {
 
 		if (err) {
 			callback(err);
 			return;
 		}
 
-		var buffer = Buffer.alloc(HEADERSIZE);
-		F.Fs.read(fd, buffer, 0, HEADERSIZE, 0, function(err) {
+		var meta = buffer.toString('utf8', 0, HEADERSIZE).replace(REG_CLEAN, '').parseJSON(true);
+		if (!meta) {
+			callback(ERR_INVALID);
+			return;
+		}
 
-			if (err) {
-				F.Fs.close(fd, NOOP);
-				callback(err);
-				return;
-			}
+		meta.id = id;
 
-			var meta = buffer.toString('utf8').replace(REG_CLEAN, '').parseJSON(true);
-			meta.id = id;
-
-			if (meta.expire && meta.expire < NOW) {
-				F.Fs.close(fd, NOOP);
-				callback('File is expired');
-				return;
-			}
-
-			buffer = [];
-			F.stats.performance.open++;
-
-			var stream = F.Fs.createReadStream(filename, { fd: fd, start: HEADERSIZE });
-			stream.on('data', chunk => buffer.push(chunk));
-
-			F.cleanup(stream, function() {
-				F.Fs.close(fd, NOOP);
-				callback(err, Buffer.concat(buffer), meta);
-			});
-		});
+		if (meta.expire && meta.expire < NOW)
+			callback('File is expired');
+		else
+			callback(null, buffer.subarray(HEADERSIZE), meta);
 	});
 
 	return self;
@@ -631,6 +804,9 @@ FP.move = function(id, newid, callback) {
 FP._move = function(id, newid, callback) {
 
 	var self = this;
+
+	if (invalidid(id, callback) || invalidid(newid, callback))
+		return self;
 	var filename = F.Path.join(self.makedirectory(id), id + '.file');
 
 	F.stats.performance.open++;
@@ -645,20 +821,50 @@ FP._move = function(id, newid, callback) {
 		var directory = self.makedirectory(newid);
 		var filenamenew = F.Path.join(directory, newid + '.file');
 
-		if (self.cache[directory]) {
-			F.Fs.rename(filename, filenamenew, err => callback && callback(err));
-		} else {
-			F.Fs.mkdir(directory, MKDIR, function(err) {
+		var move = function() {
+			F.Fs.lstat(filenamenew, function(err, prev) {
+				F.Fs.rename(filename, filenamenew, function(err) {
 
-				if (err) {
-					callback(err);
-					return;
-				}
+					if (err) {
+						callback && callback(err);
+						return;
+					}
 
-				self.cache[directory] = 1;
-				F.Fs.rename(filename, filenamenew, err => callback && callback(err));
+					if (id === newid) {
+						callback && callback(null);
+						return;
+					}
+
+					self.recount(null, prev ? prev.size : null);
+
+					// The log has to contain the new ID
+					self.readmeta(newid, function(err, meta) {
+						self.log(id, null);
+						if (meta) {
+							meta.id = newid;
+							self.log(newid, meta, !!prev);
+						}
+						callback && callback(null);
+					});
+				});
 			});
+		};
+
+		if (self.cache[directory]) {
+			move();
+			return;
 		}
+
+		F.Fs.mkdir(directory, MKDIR, function(err) {
+
+			if (err) {
+				callback(err);
+				return;
+			}
+
+			self.cache[directory] = 1;
+			move();
+		});
 
 	});
 
@@ -676,10 +882,13 @@ FP.rename = function(id, newname, callback) {
 FP._rename = function(id, newname, callback) {
 
 	var self = this;
+
+	if (invalidid(id, callback))
+		return self;
 	var filename = F.Path.join(self.makedirectory(id), id + '.file');
 	F.stats.performance.open++;
 
-	F.Fs.open(filename, 0o666, function(err, fd) {
+	F.Fs.open(filename, 'r+', function(err, fd) {
 
 		if (err) {
 			callback(err);
@@ -696,13 +905,24 @@ FP._rename = function(id, newname, callback) {
 			}
 
 			var meta = buffer.toString('utf8').replace(REG_CLEAN, '').parseJSON(true);
+			if (!meta) {
+				F.Fs.close(fd, NOOP);
+				callback(ERR_INVALID);
+				return;
+			}
+
 			meta.name = newname;
 
 			if (meta.name.length > 250)
 				meta.name = meta.name.substring(0, 250);
 
-			buffer = Buffer.alloc(HEADERSIZE, ' ');
-			buffer.write(JSON.stringify(meta));
+			buffer = makeheader(meta);
+
+			if (!buffer) {
+				F.Fs.close(fd, NOOP);
+				callback(new Error(ERR_HEADER));
+				return;
+			}
 
 			// Update header
 			F.Fs.write(fd, buffer, 0, buffer.length, 0, function(err) {
@@ -711,7 +931,7 @@ FP._rename = function(id, newname, callback) {
 					F.Fs.close(fd, NOOP);
 				} else {
 					meta.id = id;
-					NOSQL(self.logger).modify(meta).id(id);
+					self.log(id, F.TUtils.clone(meta), true);
 					F.Fs.close(fd, () => callback(null, meta));
 				}
 			});
@@ -731,10 +951,16 @@ FP.remove = function(id, callback) {
 
 FP._remove = function(id, callback) {
 	var self = this;
+
+	if (invalidid(id, callback))
+		return self;
 	var filename = F.Path.join(self.makedirectory(id), id + '.file');
-	F.Fs.unlink(filename, function(err) {
-		NOSQL(self.logger).remove().id(id);
-		callback && callback(err);
+	F.Fs.lstat(filename, function(err, prev) {
+		F.Fs.unlink(filename, function(err) {
+			!err && prev && self.recount(null, prev.size);
+			self.log(id, null);
+			callback && callback(err);
+		});
 	});
 	return self;
 };
@@ -751,27 +977,38 @@ FP._clean = function(callback) {
 
 	var self = this;
 	var db = NOSQL(self.logger);
+	var now = NOW;
 
-	db.find().where('expire', '<', NOW).callback(function(err, files) {
+	db.find().where('expire', '<', now).callback(function(err, files) {
 
 		if (err || !files || !files.length) {
 			callback && callback(err, 0);
 			return;
 		}
 
-		var id = [];
-		for (let file in files)
-			id.push(file.id);
-
-		db.remove().in('id', id);
+		var count = 0;
 
 		files.wait(function(item, next) {
-			var filename = F.Path.join(self.makedirectory(item.id), item.id + '.file');
-			F.Fs.unlink(filename, next);
+			self.readmeta(item.id, function(err, meta) {
+
+				// The file was replaced: only its old record in the log is expired
+				if (meta && !(meta.expire && meta.expire < now)) {
+					next();
+					return;
+				}
+
+				F.Fs.unlink(self.readfilename(item.id), function(err) {
+					if (!err)
+						count++;
+					next();
+				});
+			});
 		}, function() {
-			self.count();
-			db.clean();
-			callback && callback(err, files.length);
+			db.remove().where('expire', '<', now).callback(function() {
+				db.clean().callback(function() {
+					self.count(err => callback && callback(err, count));
+				});
+			});
 		});
 	});
 
@@ -794,7 +1031,18 @@ FP._backup = function(filename, callback) {
 	var counter = 0;
 	var padding = 50;
 
-	writer.on('finish', () => callback && callback(null, { filename: filename, files: counter, size: totalsize }));
+	var reader = null;
+	var error = null;
+
+	writer.on('finish', () => !error && callback && callback(null, { filename: filename, files: counter, size: totalsize }));
+
+	writer.on('error', function(err) {
+		if (!error) {
+			error = err;
+			reader && reader.destroy();
+			callback && callback(err);
+		}
+	});
 
 	F.Fs.readdir(self.directory, function(err, response) {
 
@@ -822,25 +1070,51 @@ FP._backup = function(filename, callback) {
 			F.Fs.readdir(dir, function(err, response) {
 				response.wait(function(name, next) {
 
+					// An incomplete file
+					if (name.endsWith('.tmp')) {
+						next();
+						return;
+					}
+
 					var filename = F.Path.join(dir, name);
 					var data = Buffer.alloc(0);
-					var tmp = Buffer.from(('/' + F.Path.join(item, name)).padRight(padding) + ': ');
+					var begin = Buffer.from(('/' + F.Path.join(item, name)).padRight(padding) + ': ');
+					var gzip = F.Zlib.createGzip(GZIP_FILE);
 
-					totalsize += tmp.length;
-					writer.write(tmp);
+					if (error)
+						return;
 
-					F.Fs.createReadStream(filename).pipe(F.Zlib.createGzip(GZIP_FILE)).on('data', function(chunk) {
+					reader = F.Fs.createReadStream(filename);
+
+					// The file was removed or it can't be read
+					reader.on('error', function() {
+						gzip.destroy();
+						setImmediate(next);
+					});
+
+					reader.pipe(gzip).on('data', function(chunk) {
+
+						if (begin) {
+							totalsize += begin.length;
+							writer.write(begin);
+							begin = null;
+						}
 
 						CONCAT[0] = data;
 						CONCAT[1] = chunk;
 						data = Buffer.concat(CONCAT);
 
 						var remaining = data.length % 3;
-						if (remaining) {
-							let tmp = data.slice(0, data.length - remaining).toString('base64');
-							writer.write(tmp, 'utf8');
-							data = data.slice(data.length - remaining);
+						var tmp = data.toString('base64', 0, data.length - remaining);
+						data = data.subarray(data.length - remaining);
+
+						if (tmp) {
 							totalsize += tmp.length;
+							// The target is slower than reading: without waiting the whole storage would be in memory
+							if (!writer.write(tmp, 'utf8')) {
+								gzip.pause();
+								writer.once('drain', () => gzip.resume());
+							}
 						}
 
 					}).on('end', function() {
@@ -850,7 +1124,7 @@ FP._backup = function(filename, callback) {
 						totalsize += tmp.length + 1;
 						counter++;
 						setImmediate(next);
-					}).on('error', () => setImmediate(next));
+					});
 
 				}, next);
 			});
@@ -898,10 +1172,12 @@ FP._clear = function(callback) {
 	F.Fs.readdir(self.directory, function(err, response) {
 
 		if (err) {
+			self.pause = false;
 			callback && callback(err);
 			return;
 		}
 
+		self.logpending.clear();
 		F.Fs.unlink(self.logger, NOOP);
 		response.wait(function(item, next) {
 			var dir = F.Path.join(self.directory, item);
@@ -916,6 +1192,8 @@ FP._clear = function(callback) {
 			F.Fs.unlink(self.logger, NOOP);
 			self.pause = false;
 			self.cache = {};
+			self.total = 0;
+			self.size = 0;
 			callback && callback(null, count);
 		});
 
@@ -1014,27 +1292,68 @@ FP._rebuild = function(callback) {
 
 	var self = this;
 
+	// Changes of the log wait until the new log is ready
+	if (self.loglock || self.logbusy) {
+		setTimeout(() => self._rebuild(callback), 100);
+		return self;
+	}
+
+	self.loglock = true;
+
 	self.browse2(function(err, files) {
 
-		self.pause = true;
-
-		F.Fs.unlink(self.logger, NOOP);
-
+		var filename = self.logger + '-rebuild';
 		var builder = [];
-		self.size = 0;
-		self.total = 0;
+		var size = 0;
 
-		for (var i = 0; i < files.length; i++) {
-			var item = files[i];
-			self.size += item.size;
-			self.total++;
-			builder.push(JSON.stringify(item));
+		for (let item of files) {
+			size += item.size;
+			item.index = undefined;
+			builder.push(JSON.stringify(item) + '\n');
 		}
 
-		builder.limit(500, (items, next) => F.Fs.appendFile(self.logger, items.join('\n'), next), function() {
-			F.Fs.appendFile(self.logger, '\n', NOOP);
-			self.pause = false;
-			callback && callback();
+		var done = function(err) {
+
+			self.loglock = false;
+
+			// Files changed during the rebuild can be in the new log already
+			for (let item of self.logpending.values())
+				item.replace = true;
+
+			self.logflush();
+			callback && callback(err);
+		};
+
+		// The current log is available until the new one is complete
+		F.Fs.writeFile(filename, '', function(err) {
+
+			if (err) {
+				done(err);
+				return;
+			}
+
+			var error = null;
+
+			builder.limit(500, function(items, next) {
+				F.Fs.appendFile(filename, items.join(''), function(err) {
+					error = error || err;
+					next();
+				});
+			}, function() {
+
+				if (error) {
+					F.Fs.unlink(filename, () => done(error));
+					return;
+				}
+
+				F.Fs.rename(filename, self.logger, function(err) {
+					if (!err) {
+						self.size = size;
+						self.total = files.length;
+					}
+					done(err);
+				});
+			});
 		});
 	});
 
@@ -1056,7 +1375,7 @@ FP._count2 = function(callback) {
 		response.wait(function(item, next) {
 			F.Fs.readdir(F.Path.join(self.directory, item), function(err, response) {
 				if (response instanceof Array)
-					count += response.length;
+					count += response.filter(name => !name.endsWith('.tmp')).length;
 				next();
 			});
 		}, () => callback(null, count));
@@ -1079,6 +1398,9 @@ FP.readmeta = function(id, callback, keepfd) {
 FP._readmeta = function(id, callback, keepfd) {
 
 	var self = this;
+
+	if (invalidid(id, callback))
+		return self;
 	var filename = F.Path.join(self.makedirectory(id), id + self.ext);
 
 	F.stats.performance.open++;
@@ -1141,7 +1463,6 @@ FP._image = function(id, callback) {
 
 		var stream = F.Fs.createReadStream(filename, { fd: fd, start: HEADERSIZE });
 		var image = Image.load(stream);
-		stream.$totalfd = fd;
 		callback(err, image, obj);
 		F.cleanup(stream);
 
@@ -1154,11 +1475,7 @@ FP.http = function(ctrl, opt) {
 
 	var self = this;
 
-	if (F.temporary.notfound[ctrl.uri.cache]) {
-		ctrl.fallback(404);
-		return;
-	}
-
+	// 404 can't be cached for the URL: the ID can be in the query, "opt.check" can depend on the user and the file can be saved later
 	var id = opt.id || '';
 
 	// The file is opened only once: the descriptor used for reading of the meta data is used for reading of the content too.
@@ -1167,7 +1484,6 @@ FP.http = function(ctrl, opt) {
 
 		if (err || (obj.expire && obj.expire < NOW) || (opt.check && opt.check(obj) == false)) {
 			fd && F.Fs.close(fd, NOOP);
-			F.temporary.notfound[ctrl.uri.cache] = true;
 			ctrl.fallback(404);
 			return;
 		}
