@@ -185,6 +185,20 @@
 - fixed `HTMLParser`: attributes in single quotes or without quotes, the `>` character in attributes and the content of `<script>` and `<style>`
 - fixed `HTMLParser.find()`: multiple classes and attributes in the selector, multiple spaces and duplicate results
 - fixed `HTMLParser` methods: `closest()`, `append()`, `prepend()`, `css()`, `attr()` and quotes in attributes in `toString()`
+- improved performance of the CMS compiler, minified CSS and JS of widgets are cached
+- IMPORTANT: fixed CMS compiler, a content of the page could execute a code on the server or freeze the process
+- fixed CMS compiler: nested elements, widgets in different elements than `<div>`, special characters, `CMS_unwrap`, `CMS_trash`, `CMS_multiple` and `CMS_expression`
+- fixed CMS rendering: errors in widgets, cache of widgets with the same identifier, `inlinecache` in layouts and the size of the cache
+- IMPORTANT: fixed XSS in `String.markdown()` via links in attributes and freezing of the process with special inputs
+- fixed `String.markdown()`: nested lists with spaces, tables (one line, negative numbers, `|` in the code, a text behind the table) and code blocks (empty lines, unclosed code)
+- fixed `String.markdown()`: the inline code and addresses are not formatted, addresses with parentheses, `\r\n` and `<text>` without an address is not a link
+- IMPORTANT: rewritten compiler of `NEWMACRO()`, macros can't use global variables or execute JavaScript code
+- fixed `NEWMACRO()`: names containing keywords (`modified`, `notify`), one-letter names, names with diacritics, texts `","` or `"1.2.3"`, `items[0].name`, `IF(condition)` and conditions in one line
+- improved `NEWMACRO()`: texts `"YES"` and `"NO"` are boolean and errors contain a line number
+- IMPORTANT: fixed `CRON()`, it's checked according to the clock (a minute was skipped approx. every 3 days)
+- fixed `CRON()`: an error or `remove()` in the handler doesn't affect other handlers
+- improved `CRON()`: added combinations (`0-30/10`, `1,2,10-12`, `22-6`), names of months, `7` as Sunday and `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`
+- IMPORTANT: `CRON()` throws an error if the expression is not valid
 
 ========================
 0.0.20

@@ -79,6 +79,10 @@ tests.push('common/tms-messages.js');
 tests.push('common/api-calls.js');
 tests.push('common/mail-connections.js');
 tests.push('common/htmlparser-content.js');
+tests.push('common/cms.js');
+tests.push('common/markdown-content.js');
+tests.push('common/macros.js');
+tests.push('common/cron-schedule.js');
 
 console.log('==========================================');
 console.log('Total.js v5 unit tests');

@@ -1291,12 +1291,18 @@ F.loadservices = function() {
 
 	F.internal.interval && clearInterval(F.internal.interval);
 
+	// The first check is in the next minute
+	if (!F.internal.cron)
+		F.internal.cron = Math.floor(Date.now() / 60000);
+
 	// This timer solving timeouts
 	F.internal.interval = setInterval(function() {
 
 		F.internal.ticks++;
 
 		global.NOW = new Date();
+
+		F.cronservice();
 
 		for (let key in F.flowstreams) {
 			let flow = F.flowstreams[key];
@@ -1846,14 +1852,54 @@ F.uid = function() {
 F.cron = function(line, fn) {
 	let obj = {};
 	obj.check = F.TCron.make(line);
+	obj.line = line;
 	obj.exec = fn;
+	obj.minute = Math.floor(Date.now() / 60000);
 	obj.remove = function() {
+		this.removed = true;
 		let index = F.crons.indexOf(this);
 		if (index !== -1)
 			F.crons.splice(index, 1);
 	};
 	F.crons.push(obj);
 	return obj;
+};
+
+// Executes crons, it's called every 5 seconds and crons are checked once per each minute of the clock
+F.cronservice = function() {
+
+	const MAXDELAY = 5;
+
+	let minute = Math.floor(NOW.getTime() / 60000);
+	let prev = F.internal.cron;
+
+	// The clock could be moved slightly back
+	if (minute === prev || (minute < prev && prev - minute <= MAXDELAY))
+		return;
+
+	F.internal.cron = minute;
+
+	// Minutes missed due to a blocked process are checked too
+	let beg = prev && prev < minute ? Math.max(prev + 1, minute - MAXDELAY + 1) : minute;
+
+	// Crons can be added or removed in the handlers
+	for (let cron of F.crons.slice(0)) {
+		for (let i = Math.max(beg, cron.minute || 0); i <= minute; i++) {
+
+			if (cron.removed || !cron.check(new Date(i * 60000)))
+				continue;
+
+			try {
+				let promise = cron.exec(NOW);
+				if (promise instanceof Promise)
+					promise.catch(e => F.error(e, 'CRON: ' + cron.line));
+			} catch (e) {
+				F.error(e, 'CRON: ' + cron.line);
+			}
+
+			break;
+		}
+	}
 };
 
 // Service
@@ -1962,12 +2008,6 @@ F.service = function(count) {
 
 	if (count % 10 === 0 && global.gc)
 		setTimeout(cleargc, 1000);
-
-	// Exec crons
-	for (let cron of F.crons) {
-		if (cron.check(NOW))
-			cron.exec(NOW);
-	}
 
 };
 

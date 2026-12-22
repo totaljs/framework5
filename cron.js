@@ -4,102 +4,128 @@
 
 'use strict';
 
-const Days = ['su', 'mo', 'tu', 'we', 'th', 'fr', 'sa'];
+const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+const ALIASES = { '@yearly': '0 0 1 1 *', '@annually': '0 0 1 1 *', '@monthly': '0 0 1 * *', '@weekly': '0 0 * * 0', '@daily': '0 0 * * *', '@midnight': '0 0 * * *', '@hourly': '0 * * * *' };
 
-// The method compares date with parsed cron data
-// The first value of each field: minute, hour, day of the month, month, day of the week
-const CRON_MIN = [0, 0, 1, 1, 0];
+const FIELDS = [
+	{ name: 'minute', min: 0, max: 59 },
+	{ name: 'hour', min: 0, max: 23 },
+	{ name: 'day of the month', min: 1, max: 31 },
+	{ name: 'month', min: 1, max: 12, names: MONTHS, length: 3 },
+	{ name: 'day of the week', min: 0, max: 6, names: DAYS, length: 2 }
+];
 
-function cronexec(output, date) {
+const REG_NUMBER = /^\d{1,2}$/;
+const REG_WHITE = /\s+/;
 
-	var m = date.getMinutes();
-	var h = date.getHours();
-	var d = date.getDate();
-	var M = date.getMonth() + 1;
-	var day = date.getDay();
-	var is = true;
-	var values = [m, h, d, M, day];
+function invalid(line, message) {
+	throw new Error('Invalid CRON "' + line + '": ' + message);
+}
 
-	for (var i = 0; i < output.length; i++) {
+function parsevalue(value, field, line) {
 
-		var val = values[i];
-		var m = output[i];
+	if (REG_NUMBER.test(value)) {
+		let number = +value;
 
-		if (m.type === 'equal') {
-			if (m.value !== val) {
-				is = false;
-				break;
-			}
-		} else if (m.type === 'every') {
-			// m.value = [start, step] where the start is "*" or a number: "*/15" or "5/15"
-			var step = m.value[1];
-			var start = m.value[0] === '*' ? CRON_MIN[i] : m.value[0];
-			if (!step || val < start || (val - start) % step !== 0) {
-				is = false;
-				break;
-			}
-		} else if (m.type === 'in') {
-			if (!m.value.includes(val)) {
-				is = false;
-				break;
-			}
-		} else if (m.type === 'between') {
-			if (val < m.value[0] || val > m.value[1]) {
-				is = false;
-				break;
-			}
-		}
+		// 7 = Sunday
+		if (number >= field.min && (number <= field.max || (number === 7 && field.names === DAYS)))
+			return number;
+
+	} else if (field.names && value.length >= field.length) {
+		let index = field.names.findIndex(name => name.startsWith(value));
+		if (index !== -1)
+			return index + field.min;
 	}
 
-	return is;
+	invalid(line, 'unexpected value "' + value + '" (' + field.name + ')');
+}
+
+// Returns an array of allowed values, "null" means all values
+function parsefield(value, field, line) {
+
+	if (value === '*' || value === '?')
+		return null;
+
+	let output = [];
+
+	for (let part of value.split(',')) {
+
+		let arr = part.split('/');
+		let step = 1;
+		let beg = field.min;
+		let end = field.max;
+
+		if (arr.length > 2)
+			invalid(line, 'unexpected value "' + part + '" (' + field.name + ')');
+
+		if (arr.length === 2) {
+			step = REG_NUMBER.test(arr[1]) ? +arr[1] : 0;
+			if (!step)
+				invalid(line, 'unexpected step "' + arr[1] + '" (' + field.name + ')');
+		}
+
+		if (arr[0] !== '*') {
+			let range = arr[0].split('-');
+
+			if (range.length > 2)
+				invalid(line, 'unexpected value "' + part + '" (' + field.name + ')');
+
+			beg = parsevalue(range[0], field, line);
+
+			if (range.length === 2)
+				end = parsevalue(range[1], field, line);
+			else if (arr.length === 1)
+				end = beg;
+		}
+
+		if (beg === 7 && field.names === DAYS) {
+			beg = 0;
+			if (end === 7)
+				end = 0;
+		}
+
+		// 22-6: from 22 to 23 and from 0 to 6
+		let size = field.max - field.min + 1;
+		if (end < beg)
+			end += size;
+
+		for (let i = beg; i <= end; i += step)
+			output.push((i - field.min) % size + field.min);
+	}
+
+	return output;
 }
 
 // A parser that returns "function(date)" that returns {Boolean}
 exports.make = function(line) {
 
-	// */15 = every 15
-	// 1-2  = BETWEEN
-	// 1,2  = IN
+	// *         = every value
+	// */15      = every 15
+	// 5/15      = every 15 from 5
+	// 1-2       = BETWEEN (22-6 is supported too)
+	// 1-10/2    = every 2 BETWEEN 1 and 10
+	// 1,2,10-12 = IN
+	// mon, jan  = names of days and months
+	// @hourly, @daily, @weekly, @monthly, @yearly
 
-	var arr = line.toLowerCase().replace(/[a-z]+/g, text => Days.indexOf(text.substring(0, 2))).split(/\s|\t/).trim();
-	var output = [];
+	let value = (line == null ? '' : (line + '')).trim().toLowerCase();
 
-	for (var m of arr) {
+	if (!value)
+		invalid(line, 'empty value');
 
-		var obj = {};
-		var tmp = null;
+	let arr = (ALIASES[value] || value).split(REG_WHITE);
+	if (arr.length > FIELDS.length)
+		invalid(line, 'expected 5 fields: minute, hour, day of the month, month, day of the week');
 
-		if (m === '*') {
-			obj.type = '*';
-		} else if (m.indexOf('/') !== -1) {
-			tmp = m.split('/');
-			obj.type = 'every';
-			for (let i = 0; i < tmp.length; i++) {
-				if (tmp[i] !== '*')
-					tmp[i] = +tmp[i];
-			}
-			obj.value = tmp;
-		} else if (m.indexOf(',') !== -1) {
-			tmp = m.split(',');
-			obj.type = 'in';
-			for (let i = 0; i < tmp.length; i++)
-				tmp[i] = +tmp[i];
-			obj.value = tmp;
-		} else if (m.indexOf('-') !== -1) {
-			tmp = m.split('-');
-			obj.type = 'between';
-			for (let i = 0; i < tmp.length; i++)
-				tmp[i] = +tmp[i];
-			obj.value = tmp;
-		} else {
-			obj.type = 'equal';
-			obj.value = +m;
-		}
-
-		output.push(obj);
-	}
+	// Missing fields are the same as "*"
+	let [minutes, hours, days, months, weekdays] = arr.map((val, index) => parsefield(val, FIELDS[index], line));
 
 	return function(date) {
-		return cronexec(output, date);
+		return (!minutes || minutes.includes(date.getMinutes()))
+			&& (!hours || hours.includes(date.getHours()))
+			&& (!days || days.includes(date.getDate()))
+			&& (!months || months.includes(date.getMonth() + 1))
+			&& (!weekdays || weekdays.includes(date.getDay()));
 	};
 };
