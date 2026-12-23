@@ -49,6 +49,7 @@ tests.push('common/actions-output.js');
 tests.push('common/websocket-close.js');
 tests.push('common/backup.js');
 tests.push('common/bundle.js');
+tests.push('common/bundles.js');
 tests.push('common/tangular.js');
 tests.push('common/flowstream.js');
 tests.push('common/templates.js');

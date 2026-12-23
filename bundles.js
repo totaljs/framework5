@@ -1,6 +1,6 @@
 // Total.js Bundles
 // The MIT License
-// Copyright 2018-2023 (c) Peter Širka <petersirka@gmail.com>
+// Copyright 2018-2026 (c) Peter Širka <petersirka@gmail.com>
 
 require('./index');
 
@@ -11,383 +11,444 @@ const INTERNAL = { '/sitemap': 1, '/versions': 1, '/workflows': 1, '/dependencie
 const REG_APPEND = /\/--[a-z0-9]+/i;
 const REG_APPENDREPLACE = /\/--/g;
 const REG_BK = /(-|_)bk\.bundle$/i;
+const REG_SKIP = /\.(socket|pid)$/;
+const REG_BUNDLE = /^\/[^\n]*: ?(#\r?\n|H4sI)/;
+const DATABASES = '/databases/';
+const MERGE = '/.merge/'; // a temporary directory for files from bundles which must be merged
+const THREADS = 8;        // count of files copied at the same time
 
-var META = {};
+// Files and directories in the root of the project which are not copied
+const IGNORE = new Set(['/tmp/', '/bundles/', '/--bundles--/', '/.src', '/logs/', '/node_modules/', '/bundles.debug', '/debug.pid', '/debug.js.json', '/release.js.json', '/release.pid', '/index.pid', '/index.js.json', '/package-lock.json', '/superadmin.pid', '/superadmin.socket']);
 
-META.version = 1;
-META.created = new Date();
-META.total = 'v' + F.version_header;
-META.node = F.version_node;
-META.files = [];
-META.skip = false;
-META.directories = [];
-META.ignore = () => true;
-
-function extract(callback) {
-
-	if (!callback)
-		return new Promise(resolve => extract(resolve));
-
-	var path = F.path.root();
-	var ignore = {};
-
-	if (CONSOLE) {
-		console.log('--------------------- BUNDLING ---------------------');
-		console.time('Done');
-	}
-
-	var isignore = false;
-
-	try {
-		META.ignore = makeignore(F.Fs.readFileSync(F.Path.join(path, '.bundleignore')).toString('utf8').split('\n'));
-		isignore = true;
-	} catch {}
-
-	if (!isignore) {
-		try {
-			META.ignore = makeignore(F.Fs.readFileSync(F.Path.join(path, '.bundlesignore')).toString('utf8').split('\n'));
-		} catch {}
-	}
-
-	ignore['/tmp/'] = 1;
-	ignore['/bundles/'] = 1;
-	ignore['/.src'] = 1;
-	ignore['/logs/'] = 1;
-	ignore['/node_modules/'] = 1;
-	ignore['/bundles.debug'] = 1;
-	ignore['/debug.pid'] = 1;
-	ignore['/debug.js.json'] = 1;
-	ignore['/release.js.json'] = 1;
-	ignore['/release.pid'] = 1;
-	ignore['/index.pid'] = 1;
-	ignore['/index.js.json'] = 1;
-	ignore['/package-lock.json'] = 1;
-	ignore['/superadmin.pid'] = 1;
-	ignore['/superadmin.socket'] = 1;
-
-	var Files = [];
-	var Dirs = [];
-	var Merge = [];
-	var Length = path.length;
-	var async = [];
-
-	async.push(cleanFiles);
-
-	async.push(function(next) {
-		META.skip && (async.length = 0);
-		next();
-	});
-
-	async.push(function(next) {
-		var target = F.path.root('/.src/');
-		F.TUtils.ls(F.path.root('/bundles/'), function(files) {
-			var dirs = {};
-			files.wait(function(filename, resume) {
-
-				if (!filename.endsWith('.bundle') || REG_BK.test(filename))
-					return resume();
-
-				if (CONSOLE)
-					console.log('-----', F.TUtils.getName(filename));
-
-				var dbpath = '/databases';
-				var pathupdate = '/updates/';
-				var pathstartup = '/startup';
-
-				F.restore(filename, target, function(err) {
-					err && F.error(err, 'bundles', filename);
-					resume();
-				}, function(p, dir) {
-
-					if (dir) {
-						if (!p.startsWith(dbpath) && META.directories.indexOf(p) === -1)
-							META.directories.push(p);
-					} else {
-
-						var dirname = p.substring(0, p.length - F.TUtils.getName(p).length);
-						if (dirname && dirname !== '/')
-							dirs[dirname] = true;
-
-						// handle files in bundle to merge
-						var mergeme = 0;
-
-						if (REG_APPEND.test(p)) {
-							mergeme = 3;
-							p = p.replace(REG_APPENDREPLACE, '/');
-						}
-
-						var exists = null;
-						try {
-							exists = F.Fs.statSync(F.Path.join(target, p));
-						} catch {}
-
-						if ((dirname === pathupdate || dirname === pathstartup) && !exists) {
-							try {
-								exists = F.Fs.statSync(F.Path.join(target, p + '_bk'));
-							} catch {}
-						}
-
-						// A specific file like DB file or startup file or update script
-						if (exists && (p.startsWith(dbpath) || p.startsWith(pathupdate) || p.startsWith(pathstartup)))
-							return false;
-
-						if (INTERNAL[p] || F.TUtils.getExtension(p) === 'resource' || mergeme) {
-							var hash = p.hash(true).toString(36);
-							Merge.push({ name: p, filename: F.Path.join(target, p + hash), type: mergeme });
-							META.files.push(p + hash);
-							return p + hash;
-						}
-
-						if (META.files.indexOf(p) === -1)
-							META.files.push(p);
-					}
-
-					return true;
-				});
-			}, function() {
-				dirs = Object.keys(dirs);
-				dirs.length && Dirs.push.apply(Dirs, dirs);
-				next();
-			});
-		});
-	});
-
-	async.push(function(next) {
-		if (Merge.length) {
-			copyFiles(Merge, function() {
-				for (var i = 0; i < Merge.length; i++) {
-					try {
-						F.Fs.unlinkSync(Merge[i].filename);
-					} catch {}
-				}
-				next();
-			});
-		} else
-			next();
-	});
-
-	async.push(function(next) {
-		F.TUtils.ls(path, function(files, dirs) {
-
-			for (var i = 0, length = dirs.length; i < length; i++)
-				Dirs.push(normalize(dirs[i].substring(Length)));
-
-			for (var i = 0, length = files.length; i < length; i++) {
-				var file = files[i].substring(Length);
-				var type = 0;
-
-				if (file.startsWith(F.config.directory_databases) || file.startsWith('/flow/') || file.startsWith('/dashboard/'))
-					type = 1;
-				else if (REG_APPEND.test(file)) {
-					file = file.replace(REG_APPENDREPLACE, '/');
-					type = 3;
-				} else if (file.startsWith(F.config.directory_public))
-					type = 2;
-
-				Files.push({ name: file, filename: files[i], type: type });
-			}
-
-			next();
-		}, function(p) {
-			p = normalize(p.substring(Length));
-			return ignore[p] == null && p.substring(0, 2) !== '/.';
-		});
-	});
-
-	async.push(function(next) {
-		createDirectories(Dirs, () => copyFiles(Files, next));
-	});
-
-	async.push(function(next) {
-		F.Fs.writeFileSync(F.Path.join(F.path.root('/.src/'), 'bundle.json'), JSON.stringify(META, null, '\t'));
-		next();
-	});
-
-	async.async(function() {
-		CONSOLE && console.timeEnd('Done');
-		callback();
-	});
-
-}
-
-function makeignore(arr) {
-
-	var ext;
-	var code = ['var path=P.substring(0,P.lastIndexOf(\'/\')+1);', 'var ext=F.TUtils.getExtension(P);', 'var name=F.TUtils.getName(P).replace(\'.\'+ ext,\'\');'];
-
-	for (var i = 0; i < arr.length; i++) {
-		var item = arr[i];
-		var index = item.lastIndexOf('*.');
-
-		if (index !== -1) {
-			// only extensions on this path
-			ext = item.substring(index + 2);
-			item = item.substring(0, index);
-			code.push('tmp=\'{0}\';'.format(item));
-			code.push('if((!tmp||path===tmp)&&ext===\'{0}\')return;'.format(ext));
-			continue;
-		}
-
-		ext = F.TUtils.getExtension(item);
-		if (ext) {
-			// only filename
-			index = item.lastIndexOf('/');
-			code.push('tmp=\'{0}\';'.format(item.substring(0, index + 1)));
-			code.push('if(path===tmp&&F.TUtils.getName(\'{0}\').replace(\'.{1}\', \'\')===name&&ext===\'{1}\')return;'.format(item.substring(index + 1), ext));
-			continue;
-		}
-
-		// all nested path
-		code.push('if(path.startsWith(\'{0}\'))return;'.format(item.replace('*', '')));
-	}
-
-	code.push('return true');
-	return new Function('P', code.join(''));
+function log(err, name) {
+	F.error(err, 'bundles', name);
 }
 
 function normalize(path) {
 	return F.isWindows ? path.replace(/\\/g, '/') : path;
 }
 
-function cleanFiles(callback) {
+function getdirectory(path) {
+	return path.substring(0, path.lastIndexOf('/') + 1);
+}
 
-	var path = F.path.root('/.src/');
-	var ignore = {};
-
-	ignore[F.config.directory_public] = 1;
-	ignore[F.config.directory_private] = 1;
-	ignore[F.config.directory_databases] = 1;
-
-	var meta;
-
+function stat(path) {
 	try {
-
-		meta = F.Fs.readFileSync(F.Path.join(path, 'bundle.json')).toString('utf8').parseJSON(true) || {};
-
-		if (F.config.bundling === 'shallow') {
-			META.skip = true;
-			callback();
-			return;
-		}
-
+		return F.Fs.statSync(path);
 	} catch {
-		meta = {};
+		return null;
+	}
+}
+
+// These files are merged with the same file from another bundle or from the project
+function ismergeable(path) {
+	return INTERNAL[path] === 1 || path.startsWith('/config') && path.lastIndexOf('/') === 0 && !F.TUtils.getExtension(path) || F.TUtils.getExtension(path) === 'resource';
+}
+
+// These files are copied from the project only if they don't exist
+function isdata(path) {
+	return path.startsWith(DATABASES) || path.startsWith('/flow/') || path.startsWith('/dashboard/');
+}
+
+function isbinary(buffer) {
+	return buffer.subarray(0, 8000).includes(0);
+}
+
+// Returns "true" if the file can be used
+function makeignore(value) {
+
+	var rules = [];
+
+	for (let item of value.split('\n')) {
+
+		item = item.trim();
+
+		if (!item || item[0] === '#')
+			continue;
+
+		let index = item.lastIndexOf('*.');
+		if (index !== -1)
+			rules.push({ type: 'extension', path: item.substring(0, index), value: item.substring(index + 2).toLowerCase() });
+		else if (item.includes('/'))
+			rules.push({ type: 'path', path: item.replace('*', ''), isfile: !!F.TUtils.getExtension(item) });
+		else
+			rules.push({ type: 'name', value: item });
 	}
 
-	if (meta.files && meta.files.length) {
-		for (var i = 0; i < meta.files.length; i++) {
-			var filename = meta.files[i];
-			var dir = filename.substring(0, filename.indexOf('/', 1) + 1);
-			if (!ignore[dir]) {
-				try {
-					F.Fs.unlinkSync(F.Path.join(path, filename));
-				} catch {}
+	return function(path) {
+
+		let directory = getdirectory(path);
+
+		for (let rule of rules) {
+			switch (rule.type) {
+				case 'extension':
+					if ((!rule.path || rule.path === directory) && F.TUtils.getExtension(path) === rule.value)
+						return false;
+					break;
+				case 'path':
+					// All nested paths or a specific file
+					if (path === rule.path || (!rule.isfile && directory.startsWith(rule.path)))
+						return false;
+					break;
+				case 'name':
+					if (path.substring(directory.length) === rule.value)
+						return false;
+					break;
 			}
 		}
+
+		return true;
+	};
+}
+
+function readignore(root) {
+	for (let name of ['.bundleignore', '.bundlesignore']) {
+		try {
+			return makeignore(F.Fs.readFileSync(F.Path.join(root, name), 'utf8'));
+		} catch {}
 	}
+	return () => true;
+}
 
-	if (meta.directories && meta.directories.length) {
-		meta.directories.quicksort('length_desc');
-		for (var i = 0; i < meta.directories.length; i++) {
+function readmeta(target) {
+	try {
+		return F.Fs.readFileSync(F.Path.join(target, 'bundle.json'), 'utf8').parseJSON(true) || {};
+	} catch {
+		return null;
+	}
+}
+
+// Removes files from the previous extracting, "keep" contains files that will be updated from the project
+function clean(target, meta, keep) {
+
+	for (let name of meta.files || EMPTYARRAY) {
+		if (!name.startsWith(DATABASES) && !keep.has(name)) {
 			try {
-
-				var p = F.Path.join(path, meta.directories[i]);
-
-				if (ignore[meta.directories[i]])
-					continue;
-
-				while (true) {
-
-					var files = F.Fs.readdirSync(p);
-					if (files.length)
-						break;
-
-					try {
-						F.Fs.rmdirSync(p);
-					} catch {
-						break;
-					}
-
-					p = F.Path.join(path, '..');
-
-					if (p.length < path || p === path)
-						break;
-				}
-
+				F.Fs.unlinkSync(F.Path.join(target, name));
 			} catch {}
 		}
 	}
 
-	callback();
+	// Nested directories must be first, not empty directories are not removed
+	for (let name of (meta.directories || EMPTYARRAY).slice(0).sort((a, b) => b.length - a.length)) {
+		if (!name.startsWith(DATABASES)) {
+			try {
+				F.Fs.rmdirSync(F.Path.join(target, name));
+			} catch {}
+		}
+	}
 }
 
-function createDirectories(dirs, callback) {
+// "exists" means that the file was created in this extracting, otherwise the file is replaced
+function append(filename, body, exists) {
 
-	var path = F.path.root('/.src/');
+	var current = null;
 
-	try {
-		F.Fs.mkdirSync(path);
-	} catch {}
-
-	for (var i = 0, length = dirs.length; i < length; i++) {
-		var p = normalize(dirs[i]);
-		if (META.directories.indexOf(p) === -1)
-			META.directories.push(p);
+	if (exists) {
 		try {
-			F.Fs.mkdirSync(F.Path.join(path, dirs[i]));
+			current = F.Fs.readFileSync(filename);
 		} catch {}
 	}
 
-	callback();
+	F.Fs.mkdirSync(F.Path.dirname(filename), { recursive: true });
+
+	// Binary files can't be merged
+	if (!current || isbinary(current) || isbinary(body))
+		F.Fs.writeFileSync(filename, body);
+	else
+		F.Fs.appendFileSync(filename, Buffer.concat([Buffer.from('\n'), body]));
 }
 
-function copyFiles(files, callback) {
-	var path = F.path.root('/.src/');
-	files.wait(function(file, next) {
+async function copy(source, target) {
 
-		if (!META.ignore(file.name) || (/\.(socket|pid)$/).test(file.name))
-			return next();
+	var stats = await F.FsPromises.stat(source);
+	if (!stats.isFile())
+		return;
 
-		var filename = F.Path.join(path, file.name);
-		var ext = F.TUtils.getExtension(file.name);
-		var append = file.type === 3;
-		var exists = null;
+	var current = await F.FsPromises.stat(target).catch(NOOP);
+
+	if (current) {
+
+		// Directory or socket
+		if (!current.isFile())
+			return;
+
+		// The file is not changed
+		if (current.size === stats.size && Math.abs(current.mtimeMs - stats.mtimeMs) < 2)
+			return;
+	}
+
+	try {
+		await F.FsPromises.copyFile(source, target, F.Fs.constants.COPYFILE_FICLONE);
+	} catch (e) {
+
+		if (!current)
+			throw e;
+
+		// Read-only files can't be overwritten
+		await F.FsPromises.access(source, F.Fs.constants.R_OK);
+		await F.FsPromises.unlink(target);
+		await F.FsPromises.copyFile(source, target);
+	}
+
+	// The time is needed for the comparison in the next start
+	await F.FsPromises.utimes(target, stats.atimeMs / 1000, stats.mtimeMs / 1000).catch(NOOP);
+}
+
+async function extract() {
+
+	var root = F.Path.resolve(F.path.root());
+	var target = F.path.root('/.src/');
+	var previous = readmeta(target);
+
+	// Files are already extracted by another process
+	if (F.config.bundling === 'shallow' && previous)
+		return;
+
+	if (CONSOLE) {
+		console.log('--------------------- BUNDLING ---------------------');
+		console.time('Done');
+	}
+
+	var length = root.length;
+	var isallowed = readignore(root);
+	var files = new Set();
+	var directories = new Set();
+	var project = [];
+	var keep = new Set();
+	var merge = [];
+	var list = await F.TUtils.ls(root, null, function(path) {
+		path = normalize(path.substring(length));
+		return !IGNORE.has(path) && path.substring(0, 2) !== '/.';
+	});
+
+	for (let filename of list.files) {
+
+		let name = normalize(filename.substring(length));
+		let type = '';
+
+		if (isdata(name))
+			type = 'data';
+		else if (REG_APPEND.test(name)) {
+			name = name.replace(REG_APPENDREPLACE, '/');
+			type = 'append';
+		} else if (ismergeable(name))
+			type = 'merge';
+
+		if (isallowed(name) && !REG_SKIP.test(name)) {
+			project.push({ name: name, filename: filename, type: type });
+			if (!type)
+				keep.add(name);
+		}
+	}
+
+	F.Fs.mkdirSync(target, { recursive: true });
+	F.Fs.rmSync(F.Path.join(target, MERGE), { recursive: true, force: true });
+	clean(target, previous || EMPTYOBJECT, keep);
+
+	// Node.js and Bun return a different order
+	var bundles = (await F.TUtils.ls(F.path.root('/bundles/'))).files.sort();
+
+	for (let filename of bundles) {
+
+		if (!filename.endsWith('.bundle') || REG_BK.test(filename))
+			continue;
+
+		if (CONSOLE)
+			console.log('-----', F.TUtils.getName(filename));
 
 		try {
-			exists = F.Fs.statSync(filename);
-		} catch {}
+			await F.restore(filename, target, null, function(name, isdirectory) {
 
-		if (exists && (!exists.isFile() | exists.isSocket())) {
-			next();
-			return;
+				if (isdirectory) {
+					if (!name.startsWith(DATABASES))
+						directories.add(name);
+					return true;
+				}
+
+				let ismerge = REG_APPEND.test(name);
+				if (ismerge)
+					name = name.replace(REG_APPENDREPLACE, '/');
+
+				let directory = getdirectory(name);
+				let exists = stat(F.Path.join(target, name));
+
+				// Executed scripts
+				if (!exists && (directory === '/updates/' || directory === '/startup/'))
+					exists = stat(F.Path.join(target, name + '_bk'));
+
+				// Existing databases contain data of the app
+				if (exists && (name.startsWith(DATABASES) || name.startsWith('/updates/') || name.startsWith('/startup')))
+					return false;
+
+				if (ismerge || ismergeable(name)) {
+					let tmp = MERGE + merge.length;
+					merge.push({ name: name, filename: F.Path.join(target, tmp) });
+					return tmp;
+				}
+
+				if (!name.startsWith(DATABASES))
+					files.add(name);
+
+				return true;
+			});
+		} catch (e) {
+			log(e, filename);
 		}
+	}
 
-		// DB file
-		if (file.type === 1 && exists) {
-			next();
-			return;
+	// Merges files from bundles
+	for (let item of merge) {
+		if (isallowed(item.name) && !REG_SKIP.test(item.name)) {
+			try {
+				append(F.Path.join(target, item.name), F.Fs.readFileSync(item.filename), files.has(item.name));
+				files.add(item.name);
+			} catch (e) {
+				log(e, item.name);
+			}
 		}
+	}
 
-		var p = normalize(file.name);
+	F.Fs.rmSync(F.Path.join(target, MERGE), { recursive: true, force: true });
 
-		if (file.type !== 1 && META.files.indexOf(p) === -1)
-			META.files.push(p);
+	// Directories of the project
+	for (let path of list.directories) {
+		let name = normalize(path.substring(length));
+		if (!REG_APPEND.test(name) || isdata(name)) {
+			try {
+				F.Fs.mkdirSync(F.Path.join(target, name), { recursive: true });
+				directories.add(name);
+			} catch (e) {
+				log(e, name);
+			}
+		}
+	}
 
-		if (exists && (ext === 'resource' || (!ext && file.name.substring(1, 7) === 'config') || INTERNAL[file.name]))
-			append = true;
+	// Files of the project, files for merging must be the last
+	var queue = project.filter(n => !n.type || n.type === 'data');
+	var index = 0;
 
-		if (append) {
-			F.Fs.appendFile(filename, '\n' + F.Fs.readFileSync(file.filename).toString('utf8'), next);
-		} else
-			copyFile(file.filename, filename, next);
+	var next = async function() {
+		while (index < queue.length) {
 
-	}, callback);
+			let item = queue[index++];
+			let filename = F.Path.join(target, item.name);
+
+			if (item.type === 'data') {
+				if (stat(filename))
+					continue;
+			} else
+				files.add(item.name);
+
+			try {
+				await copy(item.filename, filename);
+			} catch (e) {
+				log(e, item.name);
+			}
+		}
+	};
+
+	await Promise.all(Array.from({ length: THREADS }, next));
+
+	for (let item of project) {
+		if (item.type === 'append' || item.type === 'merge') {
+			try {
+				append(F.Path.join(target, item.name), F.Fs.readFileSync(item.filename), files.has(item.name));
+				files.add(item.name);
+				directories.add(getdirectory(item.name));
+			} catch (e) {
+				log(e, item.name);
+			}
+		}
+	}
+
+	directories.delete('/');
+
+	var meta = {};
+	meta.version = 1;
+	meta.created = new Date();
+	meta.total = 'v' + F.version_header;
+	meta.node = F.version_node;
+	meta.files = Array.from(files);
+	meta.directories = Array.from(directories);
+	F.Fs.writeFileSync(F.Path.join(target, 'bundle.json'), JSON.stringify(meta, null, '\t'));
+
+	CONSOLE && console.timeEnd('Done');
 }
 
-function copyFile(oldname, newname, callback) {
-	var writer = F.Fs.createWriteStream(newname);
-	writer.on('finish', callback);
-	F.Fs.createReadStream(oldname).pipe(writer);
+// Downloads a bundle, the previous bundle is replaced only with a valid bundle
+async function download(url, filename) {
+
+	var tmp = filename + '.tmp';
+
+	try {
+
+		let response = await F.download(url, tmp);
+		if (response && response.status !== 200)
+			throw new Error('HTTP status ' + response.status);
+
+		let file = await F.FsPromises.open(tmp, 'r');
+		let buffer = Buffer.alloc(4096);
+
+		try {
+			await file.read(buffer, 0, buffer.length, 0);
+		} finally {
+			await file.close();
+		}
+
+		if (!REG_BUNDLE.test(buffer.toString('utf8')))
+			throw new Error('Invalid bundle');
+
+		await F.FsPromises.rename(tmp, filename);
+
+	} catch (e) {
+		F.error(e, 'Bundle: ' + url);
+		await F.FsPromises.unlink(tmp).catch(NOOP);
+	}
+}
+
+async function prepare() {
+
+	try {
+		if (F.Fs.readFileSync('bundles.debug')) {
+			F.isBundle = true;
+			F.dir(F.path.root('/.src/'));
+			return;
+		}
+	} catch {}
+
+	var bundles = F.path.root('/bundles/');
+	var files;
+
+	try {
+		files = F.Fs.readdirSync(bundles);
+	} catch {
+		return;
+	}
+
+	if (!files.length)
+		return;
+
+	if (F.config.bundling !== 'shallow') {
+		for (let name of files) {
+			if (name.endsWith('.url')) {
+				try {
+					await download(F.Fs.readFileSync(F.Path.join(bundles, name), 'utf8').trim(), F.Path.join(bundles, name.substring(0, name.length - 4) + '.bundle'));
+				} catch (e) {
+					log(e, name);
+				}
+			}
+		}
+	}
+
+	try {
+		await extract();
+	} catch (e) {
+		log(e);
+	}
+
+	F.isBundle = true;
+	F.dir(F.path.root('/.src/'));
 }
 
 exports.extract = function(callback, skip) {
@@ -395,56 +456,8 @@ exports.extract = function(callback, skip) {
 	if (!callback)
 		return new Promise(resolve => exports.extract(resolve, skip));
 
-	if (skip) {
+	if (skip)
 		callback();
-		return;
-	}
-
-	try {
-
-		if (F.Fs.readFileSync('bundles.debug')) {
-			F.isBundle = true;
-			F.dir(F.path.root('/.src/'));
-			callback();
-			return;
-		}
-
-	} catch {}
-
-	var bundles = F.path.root('/bundles/');
-	var extractbundles = function() {
-
-		var arr = F.Fs.readdirSync(bundles);
-		var url = [];
-
-		for (var i = 0; i < arr.length; i++) {
-			if (arr[i].endsWith('.url'))
-				url.push(arr[i]);
-		}
-
-		url.wait(function(item, next) {
-			var filename = F.path.root('/bundles/') + item.replace('.url', '.bundle');
-			var url = F.Fs.readFileSync(F.path.root('/bundles/') + item).toString('utf8').trim();
-			F.download(url, filename, function(err) {
-				err && F.error(err, 'Bundle: ' + url);
-				next();
-			});
-		}, function() {
-			extract(function() {
-				F.isBundle = true;
-				F.dir(F.path.root('/.src/'));
-				callback();
-			});
-		});
-	};
-
-	try {
-		var files = F.Fs.readdirSync(bundles);
-		if (files.length)
-			extractbundles();
-		else
-			callback();
-	} catch {
-		callback();
-	}
+	else
+		prepare().then(() => setImmediate(callback));
 };

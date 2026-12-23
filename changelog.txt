@@ -235,6 +235,13 @@
 - fixed `F.backup()`: ignored files with `.git` anywhere in the path (e.g. `/peter.github.io/`), a backup of itself, relative paths, unwritable targets and unreadable files
 - fixed `FileStorage.restore()`: a missing backup doesn't remove current files
 - fixed command `total5 bundle <filename>`: the previous bundle was a part of the new one
+- IMPORTANT: fixed bundles: existing files in `/.src/databases/` were overwritten with original files from bundles or from the project after each start
+- fixed bundles: merging of `config` and `.resource` files from multiple bundles, endless start with an unreadable file and binary files with `--`
+- fixed bundles: `.bundleignore` with an empty line ignored the whole project, `*.ext` and names without a path are supported in all directories
+- fixed bundles: an invalid response from the address in the `.url` file can't replace the previous bundle
+- improved performance of extracting bundles, unchanged files of the project are not copied
+- improved `cluster`: bundles are extracted by one process only, other processes wait for it
+- added `bundling` option to `F.http()`, `false` uses already extracted bundles from the `/.src/` directory
 
 ========================
 0.0.20

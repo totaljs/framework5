@@ -13,6 +13,8 @@ var MASTER = null;
 var CONTINUE = false;
 var STATS = [];
 var TIMEOUTS = {};
+var BUNDLING = true; // true: the next fork extracts bundles, {Fork}: the fork is extracting them, null: extracted
+var WAITING = []; // forks which wait for bundles
 
 exports.http = function(opt) {
 
@@ -28,6 +30,8 @@ exports.http = function(opt) {
 
 exports.restart = function(index) {
 	if (index == null) {
+		// Bundles could be changed
+		BUNDLING = true;
 		for (var i = 0; i < THREADS; i++)
 			setTimeout(index => exports.restart(index), i * 2000, i);
 	} else {
@@ -36,6 +40,7 @@ exports.restart = function(index) {
 			fork.$ready = false;
 			fork.removeAllListeners();
 			fork.kill(0);
+			release(fork);
 			setTimeout(index => exec(index), 500, index);
 		} else
 			exec(index);
@@ -207,15 +212,44 @@ function master(opt) {
 	}, 5000);
 }
 
+function init(fork, bundling) {
+	OPTIONS.id = fork.$id;
+	fork.send({ TYPE: 'init', bundling: bundling, id: fork.$id, release: !!OPTIONS.release, options: OPTIONS, index: fork.$index });
+}
+
+// The fork ended, if it was extracting bundles then another fork must do it
+function release(fork) {
+
+	var index = WAITING.indexOf(fork);
+	if (index !== -1)
+		WAITING.splice(index, 1);
+
+	if (BUNDLING === fork) {
+		BUNDLING = WAITING.shift() || true;
+		BUNDLING !== true && init(BUNDLING, true);
+	}
+}
+
 function message(m) {
 
 	if (m === 'total:init') {
-		OPTIONS.id = this.$id;
-		this.send({ TYPE: 'init', bundling: !CONTINUE, id: this.$id, release: !!OPTIONS.release, options: OPTIONS, index: this.$index });
+		// Bundles are extracted by one fork only, other forks wait for it
+		if (BUNDLING === true) {
+			BUNDLING = this;
+			init(this, true);
+		} else if (BUNDLING)
+			WAITING.push(this);
+		else
+			init(this, false);
 		return;
 	}
 
 	if (m === 'total:ready') {
+		if (BUNDLING === this) {
+			BUNDLING = null;
+			for (let fork of WAITING.splice(0))
+				init(fork, false);
+		}
 		CONTINUE = true;
 		this.$ready = true;
 		return;
@@ -290,6 +324,7 @@ function exec(index) {
 	fork.$index = index;
 	fork.on('message', message);
 	fork.on('exit', function() {
+		release(fork);
 		FORKS[index] = null;
 		TIMEOUTS[index] = setTimeout(exports.restart, 1000, index);
 	});

@@ -206,6 +206,16 @@ Total.run(options);
 - The debug runner creates `index.js.json`, `index.js.map` and `index.pid` in the project root → they belong in `.gitignore`.
 - In production the app can listen on a unix socket: `options.unixsocket = '/path/app.socket'; options.unixsocket777 = true;`
 
+### Bundles
+
+A bundle (`total5 bundle app`) is one file with a whole application. If the `/bundles/` directory contains a file, then the framework extracts all bundles to `/.src/`, copies the project over them and runs the application from there.
+
+- Bundles are processed in alphabetical order, the last file wins and the project has the highest priority. Names ending with `_bk.bundle` or `-bk.bundle` are skipped.
+- `/config` and `*.resource` files are merged. A file with `--` at the beginning of its name (`/public/--ui.js`) is appended to `/public/ui.js`.
+- Data live in `/.src/databases/`: existing files are never overwritten, so a changed database file in a new bundle is not used. **Never remove `/.src/` in production without a backup of this directory.**
+- `/bundles/app.url` contains an address, the bundle is downloaded to `app.bundle` in each start. If it fails, then the previous one is used.
+- `.bundleignore` in the root of the project contains files which are not copied: `/readme.txt`, `/public/photos/`, `/public/*.psd`, `*.psd` or `.hidden`.
+
 ### After a change: what is reloaded and how to know
 
 The watcher of the debug mode treats two kinds of files differently:

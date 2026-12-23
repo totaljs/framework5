@@ -1377,6 +1377,7 @@ F.http = function(opt) {
 	// opt.unixsocket {String}
 	// opt.ip {String}
 	// opt.port {Number}
+	// opt.bundling {Boolean} "false" uses already extracted bundles from the "/.src/" directory
 
 	// opt.load {String}
 	// config, env, modules, controllers, actions, schemas, models, definitions, sources, middleware, resources, plugins, stats
@@ -1393,6 +1394,9 @@ F.http = function(opt) {
 			cfg.push({ id: key, value: opt.config[key] });
 		F.loadconfig(cfg);
 	}
+
+	if (opt.bundling === false)
+		F.config.bundling = 'shallow';
 
 	F.load(opt.load || opt.type || '', () => F.httpload(opt), opt.clear);
 };
