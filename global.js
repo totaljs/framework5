@@ -136,8 +136,6 @@ global.ERROR = function(name) {
 };
 
 global.LDAP = function(opt, callback) {
-	if (!opt.ldap.port)
-		opt.ldap.port = 389;
 	var Ldap = require('./ldap');
 	if (callback)
 		Ldap.load(opt, callback);

@@ -1370,6 +1370,30 @@ schema.action('remove', {
 - If you accept `x-api-key`, resolve it **inside** `AUTH()` and map it to the same session shape (`id`, `permissions`, `auth_source: 'api'`). No second middleware.
 - `AUTH()` also runs at the WebSocket handshake, so `+SOCKET` works when the token travels in a cookie or header. A browser cannot set custom headers on a WebSocket; then authenticate with the first message ([section 17](#17-websockets)).
 
+### LDAP / Active Directory
+
+```js
+var opt = {
+	ldap: { host: CONF.ldap_host, port: 636, secure: true },   // without "secure" the password is sent unencrypted
+	user: CONF.ldap_user,
+	password: CONF.ldap_password,
+	dn: 'DC=company,DC=local'
+};
+
+// All entries, "type" is "person" or "group"
+var users = await LDAP({ ...opt, type: 'person', attributes: { thumbnailPhoto: 'buffer' } });
+
+// One user by "sAMAccountName", null if the user does not exist
+var profile = await LDAP({ ...opt, type: 'profile', login: model.login });
+
+// Verification of the user's password: without "dn" it returns the profile of the signed user
+var user = await LDAP({ ldap: opt.ldap, user: profile.distinguishedName, password: model.password });
+```
+
+- Every unsuccessful state is an error, an empty password too. With a callback `LDAP(opt, (err, response) => ...)` the `response` contains entries loaded before the error, so check `err` before a synchronization disables missing users.
+- `timeout` is the max. time without any response from the server (default: 30 seconds), `ldap.timeout` is a timeout for the connection.
+- An attribute with one value is a string, an attribute with more values is an array.
+
 ### Do not
 
 - implement Passport / `jsonwebtoken` middleware,

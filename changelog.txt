@@ -221,6 +221,12 @@
 - IMPORTANT: views can't access to internal variables of the compiler (e.g. `@{name}` or `@{content}`)
 - fixed the watcher in the release mode (`--watcher`), it didn't work: it restarts the app after `F.restart()` or after a crash (with a growing delay)
 - fixed watchers: a script with a different extension than `.js` can't be overwritten with a PID
+- improved performance of `LDAP()`, the response is returned immediately (it always waited 1.5 seconds)
+- improved `LDAP()` by loading all entries with paging (Active Directory returns max. 1000 entries at once)
+- added `timeout` option to `LDAP()`, a max. time without any response from the server (default: 30 seconds)
+- IMPORTANT: `LDAP()` returns an error for an empty password and for every unsuccessful state of the search (e.g. size limit or unknown DN)
+- fixed `LDAP()`: incomplete or invalid responses, closed connections, logins with diacritics, empty values and modifying of options
+- fixed default port in `LDAP()` for a secured connection (`636`)
 
 ========================
 0.0.20
