@@ -83,7 +83,7 @@ function runwatching() {
 	const SPEED = isRELOAD ? 1000 : 1500;
 	const SPEED_IDLE = 30000;
 	const ARGV = F.TUtils.clone(process.argv);
-	const PIDNAME = FILENAME.replace(/\.(js|ts)$/, '.pid');
+	const PIDNAME = FILENAME.replace(/\.(js|ts|mjs|cjs|mts|cts)$/, '') + '.pid';
 	const PID = F.Path.join(root, PIDNAME);
 
 	if (isRELOAD && typeof(options.livereload) === 'string')

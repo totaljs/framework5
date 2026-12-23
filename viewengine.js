@@ -6,9 +6,16 @@ const REG_NOCOMPRESS = /@\{nocompress\s\w+}/gi;
 const REG_TAGREMOVE = /[^>](\r)\n\s{1,}$/;
 const REG_HELPERS = /helpers\.[a-z0-9A-Z_$]+\(.*?\)+/g;
 const REG_CHECKCSS = /\.css(\s|\+)?/;
+const REG_SPACES = /\s+/g;
+const REG_PLACEHOLDER = /\u0001(\d+)\u0001/g;
+const REG_JSON = /</g;
 const VIEW_IF = { 'if ': 1, 'if(': 1 };
 
-exports.cache = [];
+// The code is evaluated here, so it can't access to variables of the compiler
+function evaluate($code, $cache) {
+	return eval($code);
+}
+
 exports.compile = function(name, content, debug = true) {
 
 	if (F.$events.$view) {
@@ -16,6 +23,9 @@ exports.compile = function(name, content, debug = true) {
 		F.emit('$view', meta);
 		content = meta.body;
 	}
+
+	// Numbers of lines are known only before the minification
+	var lines = DEBUG ? findlines(content) : null;
 
 	content = F.TMinificators.htmlremovecomments(content).ROOT();
 
@@ -64,10 +74,11 @@ exports.compile = function(name, content, debug = true) {
 
 	var DELIMITER = '\'';
 	var SPACE = ' ';
-	var builder = 'var $EMPTY=\'\';var $length=0;var $source=null;var $tmp=index;var $output=$EMPTY';
+	var builder = 'var $EMPTY=\'\';var $length=0;var $source=null;var index=0;var $output=$EMPTY';
 	var command = findcommand(content, 0);
 	var isFirst = false;
-	var txtindex = -1;
+	var cache = [];
+	var cacheindex = new Map();
 	var index = 0;
 	var isCookie = false;
 
@@ -86,14 +97,15 @@ exports.compile = function(name, content, debug = true) {
 		if (!nocompressHTML && is)
 			value += ' ';
 
-		txtindex = exports.cache.indexOf(value);
+		var txtindex = cacheindex.get(value);
 
-		if (txtindex === -1) {
-			txtindex = exports.cache.length;
-			exports.cache.push(value);
+		if (txtindex === undefined) {
+			txtindex = cache.length;
+			cache.push(value);
+			cacheindex.set(value, txtindex);
 		}
 
-		return 'F.TViewEngine.cache[' + txtindex + ']';
+		return '$cache[' + txtindex + ']';
 	}
 
 	if (!command)
@@ -103,6 +115,7 @@ exports.compile = function(name, content, debug = true) {
 
 	var old = null;
 	var newCommand = '';
+	var loops = []; // names of variables in nested loops
 	var tmp = '';
 	var counter = 0;
 	var functions = [];
@@ -157,7 +170,7 @@ exports.compile = function(name, content, debug = true) {
 			if (cmd[1] === '%') {
 				var t = F.config[cmd.substring(2, cmd.length - 1)];
 				if (t != null)
-					builder += '+' + DELIMITER + (t + '').safehtml().replace(/'/g, "\\'") + DELIMITER;
+					builder += '+' + JSON.stringify((t + '').safehtml());
 			}
 			//  else
 			//	builder += '+' + DELIMITER + (new Function('self', 'return self.import(' + cmd[0] + '!' + cmd.substring(1) + ')'))(controller) + DELIMITER;
@@ -190,6 +203,7 @@ exports.compile = function(name, content, debug = true) {
 				cmd = cmd.replace(' var ', SPACE);
 
 			newCommand = (cmd.substring(8, cmd.indexOf(SPACE, 8)) || '').trim();
+			loops.push(newCommand);
 			index = cmd.trim().indexOf(SPACE, newCommand.length + 10);
 
 			if (index === -1)
@@ -221,7 +235,7 @@ exports.compile = function(name, content, debug = true) {
 			} else {
 				counter--;
 				builder += '}return $output})()';
-				newCommand = '';
+				loops.pop();
 			}
 
 		} else if (VIEW_IF[cmd.substring(0, 3)]) {
@@ -233,12 +247,12 @@ exports.compile = function(name, content, debug = true) {
 		} else if (cmd === 'endif' || cmd === 'fi') {
 			builder += '}$output+=$EMPTY';
 		} else {
-			tmp = prepare(command.command, newCommand, functionNames);
+			tmp = prepare(command.command, loops, functionNames);
 			if (tmp) {
 				if (parseplus(builder))
 					builder += '+';
 				if (tmp.substring(1, 4) !== '@{-' && tmp.substring(0, 11) !== 'self.view')
-					builder += trycatch(tmp, command.command, command.line, debug);
+					builder += trycatch(tmp, command.command, lines ? findline(lines, command.command) : 0);
 				else
 					builder += tmp;
 			}
@@ -255,11 +269,11 @@ exports.compile = function(name, content, debug = true) {
 	}
 
 	if (!debug)
-		builder = builder.replace(/(\+\$EMPTY\+)/g, '+').replace(/(\$output=\$EMPTY\+)/g, '$output=').replace(/(\$output\+=\$EMPTY\+)/g, '$output+=').replace(/(\}\$output\+=\$EMPTY)/g, '}').replace(/(\{\$output\+=\$EMPTY;)/g, '{').replace(/(\+\$EMPTY\+)/g, '+').replace(/(>'\+'<)/g, '><').replace(/'\+'/g, '');
+		builder = builder.replace(/(\+\$EMPTY\+)/g, '+').replace(/(\$output=\$EMPTY\+)/g, '$output=').replace(/(\$output\+=\$EMPTY\+)/g, '$output+=').replace(/(\}\$output\+=\$EMPTY)/g, '}').replace(/(\{\$output\+=\$EMPTY;)/g, '{').replace(/(\+\$EMPTY\+)/g, '+');
 
-	var fn = ('(function(self){var model=self.model;var config=F.config;var ctrl=self.controller;var url=ctrl?.url;var query=ctrl?.query || EMPTYOBJECT,repository=self.repository,controller=self.controller,files=ctrl?.files || EMPTYARRAY,user=ctrl?.user,session=ctrl?.session,body=ctrl?.body,helpers=F.def.helpers,language=self.language || \'\'' + (isCookie ? ',cookie=name=>ctrl?ctrl.cookie(name):\'\'' : '') + ';' + (nocompressHTML ? 'if(ctrl)ctrl.response.minify=false;' : '') + builder + ';return $output;})');
+	var fn = ('(function(self){var model=self.model;var config=F.config;var ctrl=self.controller;var url=ctrl?.url;var query=ctrl?.query || EMPTYOBJECT,repository=self.repository,controller=self.controller,files=ctrl?.files || EMPTYARRAY,user=ctrl?.user,session=ctrl?.session,body=ctrl?.body,helpers=F.def.helpers,language=self.language || \'\'' + (isCookie ? ',cookie=name=>ctrl?ctrl.cookie(name):\'\'' : '') + ';' + (nocompressHTML ? 'if(ctrl)ctrl.response.minify=false;' : '') + functions.join('') + builder + ';return $output;})');
 	try {
-		fn = eval(fn);
+		fn = evaluate(fn, cache);
 	} catch (e) {
 		throw new Error(name + ': ' + (e.message + ''));
 	}
@@ -276,7 +290,7 @@ function parseplus(builder) {
 	return c !== '!' && c !== '?' && c !== '+' && c !== '.' && c !== ':';
 }
 
-function prepare(command, dcommand, functions) {
+function prepare(command, loops, functions) {
 
 	let a = command.indexOf('.');
 	let b = command.indexOf('(');
@@ -300,10 +314,10 @@ function prepare(command, dcommand, functions) {
 		index = command.length;
 
 	let name = command.substring(0, index);
-	if (name === dcommand)
+	if (loops.includes(name))
 		return 'self.safehtml(' + command + ', 1)';
 
-	if (name[0] === '!' && name.substring(1) === dcommand)
+	if (name[0] === '!' && loops.includes(name.substring(1)))
 		return 'self.safehtml(' + command.substring(1) + ')';
 
 	switch (name) {
@@ -460,127 +474,183 @@ function insertcall(command) {
 	return command;
 }
 
+// Is it an assignment? e.g. "repository.name = 'value'", "model.count++", "model.count += 1"
+// Comparisons, arrow functions, texts and nested expressions aren't assignments
 function isassign(value) {
 
 	var length = value.length;
+	var quote = '';
 	var skip = 0;
 
 	for (var i = 0; i < length; i++) {
 
 		var c = value[i];
 
-		if (c === '[') {
-			skip++;
+		if (quote) {
+			if (c === '\\')
+				i++;
+			else if (c === quote)
+				quote = '';
 			continue;
 		}
 
-		if (c === ']') {
-			skip--;
+		switch (c) {
+			case '\'':
+			case '"':
+			case '`':
+				quote = c;
+				continue;
+			case '(':
+			case '[':
+			case '{':
+				skip++;
+				continue;
+			case ')':
+			case ']':
+			case '}':
+				skip--;
+				continue;
+		}
+
+		if (skip)
+			continue;
+
+		var next = value[i + 1];
+
+		if ((c === '+' || c === '-') && next === c)
+			return true;
+
+		if (c !== '=')
+			continue;
+
+		// ==, ===, =>
+		if (next === '=' || next === '>') {
+			while (value[i + 1] === '=' || value[i + 1] === '>')
+				i++;
 			continue;
 		}
 
-		var next = value[i + 1] || '';
+		// !=, <=, >= (but not <<=, >>=)
+		var prev = value[i - 1];
+		if (prev === '!' || ((prev === '<' || prev === '>') && value[i - 2] !== prev))
+			continue;
 
-		if (c === '+' && (next === '+' || next === '=')) {
-			if (!skip)
-				return true;
-		}
-
-		if (c === '-' && (next === '-' || next === '=')) {
-			if (!skip)
-				return true;
-		}
-
-		if (c === '*' && (next === '*' || next === '=')) {
-			if (!skip)
-				return true;
-		}
-
-		if (c === '=') {
-			if (!skip)
-				return true;
-		}
+		return true;
 	}
+
 	return false;
 }
 
-function findcommand(content, index, entire) {
+// Finds the end of the command: "index" is a position after "@{"
+function findend(content, index) {
 
-	index = content.indexOf('@{', index);
-
-	if (index === -1)
-		return null;
-
-	var length = content.length;
 	var count = 0;
 
-	for (var i = index + 2; i < length; i++) {
+	for (var i = index; i < content.length; i++) {
 		var c = content[i];
-
-		if (c === '{') {
+		if (c === '{')
 			count++;
-			continue;
-		}
-
-		if (c !== '}')
-			continue;
-		else if (count > 0) {
+		else if (c === '}') {
+			if (!count)
+				return i;
 			count--;
-			continue;
 		}
-
-		var command = content.substring(index + 2, i).trim();
-
-		// @{{ SKIP }}
-		if (command[0] === '{')
-			return findcommand(content, index + 1);
-
-		var obj = { beg: index, end: i, line: inlinecounter(content.substr(0, index)), command: command };
-
-		if (entire)
-			obj.phrase = content.substring(index, i + 1);
-
-		return obj;
 	}
 
-	return null;
+	return -1;
 }
 
-function inlinecounter(value) {
-	var count = value.match(/\n/g);
-	return count ? count.length : 0;
+function findlines(content) {
+
+	var arr = [];
+	var line = 1;
+	var last = 0;
+	var command = findcommand(content, 0);
+
+	while (command) {
+		for (let i = last; i < command.beg; i++) {
+			if (content[i] === '\n')
+				line++;
+		}
+		last = command.beg;
+		arr.push({ command: command.command.replace(REG_SPACES, ''), line: line });
+		command = findcommand(content, command.end);
+	}
+
+	arr.index = 0;
+	return arr;
 }
 
+// Commands are in the same order as in the source, but some of them can be missing (comments)
+function findline(lines, command) {
+
+	command = command.replace(REG_SPACES, '');
+
+	for (let i = lines.index; i < lines.length; i++) {
+		if (lines[i].command === command) {
+			lines.index = i + 1;
+			return lines[i].line;
+		}
+	}
+
+	return lines.length ? lines[Math.min(lines.index, lines.length - 1)].line : 0;
+}
+
+function findcommand(content, index) {
+
+	while (true) {
+
+		index = content.indexOf('@{', index);
+
+		if (index === -1)
+			return null;
+
+		var end = findend(content, index + 2);
+		if (end === -1)
+			return null;
+
+		var command = content.substring(index + 2, end).trim();
+
+		// @{{ SKIP }}
+		if (command[0] !== '{')
+			return { beg: index, end: end, command: command };
+
+		index++;
+	}
+}
+
+// Commands can't be changed by the minification, so they are replaced with placeholders
 function minify(html) {
 
 	var cache = [];
-	var beg = 0;
-	var end;
+	var output = '';
+	var last = 0;
 
 	while (true) {
-		beg = html.indexOf('@{compile ', beg - 1);
-		if (beg === -1)
-			break;
-		end = html.indexOf('@{end}', beg + 6);
-		if (end === -1)
-			break;
-		cache.push(html.substring(beg, end + 6));
-		html = html.substring(0, beg) + '#V' + (cache.length - 1) + '#' + html.substring(end + 6);
-	}
 
-	while (true) {
-		beg = html.indexOf('@{', beg);
+		var beg = html.indexOf('@{', last);
 		if (beg === -1)
 			break;
-		end = html.indexOf('}', beg + 2);
+
+		var end;
+
+		if (html.substring(beg, beg + 10) === '@{compile ') {
+			end = html.indexOf('@{end}', beg + 6);
+			if (end !== -1)
+				end += 5;
+		} else
+			end = findend(html, beg + 2);
+
 		if (end === -1)
 			break;
+
+		output += html.substring(last, beg) + '\u0001' + cache.length + '\u0001';
 		cache.push(html.substring(beg, end + 1));
-		html = html.substring(0, beg) + '#V' + (cache.length - 1) + '#' + html.substring(end + 1);
+		last = end + 1;
 	}
 
-	html = F.TMinificators.html(html);
-	return html.replace(/#V\d+#/g, text => cache[+text.substring(2, text.length - 1)]);
+	html = F.TMinificators.html(output + html.substring(last));
+	return html.replace(REG_PLACEHOLDER, (text, index) => cache[+index]);
 }
 
 function View(controller) {
@@ -633,6 +703,11 @@ View.prototype.json = function(obj, id, beautify, replacer) {
 	}
 
 	var value = beautify ? JSON.stringify(obj, replacer == true ? F.TUtils.json2replacer : replacer, 4) : JSON.stringify(obj, replacer == true ? F.TUtils.json2replacer : replacer);
+
+	// The output is mostly used in <script>, so data can't contain any tag (it's still a valid JSON)
+	if (value)
+		value = value.replace(REG_JSON, '\\u003c');
+
 	return id ? ('<script type="application/json" id="' + id + '">' + value + '</script>') : value;
 };
 
@@ -699,7 +774,10 @@ View.prototype.href = function(key, value) {
 	var query = self.query;
 
 	if (!arguments.length) {
-		let val = F.TUtils.toURLEncode(query);
+		let val = {};
+		for (let m in query)
+			val[encodeURIComponent(m)] = query[m];
+		val = F.TUtils.toURLEncode(val);
 		return val ? '?' + val : '';
 	}
 
@@ -707,7 +785,7 @@ View.prototype.href = function(key, value) {
 		self.repository = {};
 
 	var type = typeof(key);
-	var obj;
+	var obj = {};
 
 	if (type === 'string') {
 
@@ -719,8 +797,6 @@ View.prototype.href = function(key, value) {
 		var str = self.repository[cachekey] || '';
 
 		if (!str) {
-
-			obj = {};
 
 			for (let key in query)
 				obj[key] = query[key];
@@ -735,9 +811,9 @@ View.prototype.href = function(key, value) {
 				if (val !== undefined) {
 					if (val instanceof Array) {
 						for (let j = 0; j < val.length; j++)
-							str += (str ? '&' : '') + m + '=' + (key === m ? '\0' : querystring_encode(val[j]));
+							str += (str ? '&' : '') + encodeURIComponent(m) + '=' + (key === m ? '\0' : querystring_encode(val[j]));
 					} else
-						str += (str ? '&' : '') + m + '=' + (key === m ? '\0' : querystring_encode(val));
+						str += (str ? '&' : '') + encodeURIComponent(m) + '=' + (key === m ? '\0' : querystring_encode(val));
 				}
 			}
 			self.repository[cachekey] = str;
@@ -746,7 +822,7 @@ View.prototype.href = function(key, value) {
 		str = str.replace('\0', querystring_encode(value, query[key], key));
 
 		for (let i = 2; i < arguments.length; i++) {
-			let beg = ('&' + str).indexOf('&' + arguments[i] + '=');
+			let beg = ('&' + str).indexOf('&' + encodeURIComponent(arguments[i]) + '=');
 			if (beg === -1)
 				continue;
 			let end = str.indexOf('&', beg);
@@ -757,11 +833,10 @@ View.prototype.href = function(key, value) {
 	}
 
 	if (key) {
-		obj = {};
 		for (let m in query)
-			obj[m] = query[m];
+			obj[encodeURIComponent(m)] = query[m];
 		for (let m in key)
-			obj[m] = key[m];
+			obj[encodeURIComponent(m)] = key[m];
 	}
 
 	if (value != null)
@@ -784,7 +859,7 @@ function querystring_encode(value, def, key) {
 		return querystring_encode(value[0], def) + (tmp ? ('&' + tmp) : '');
 	}
 
-	return value != null ? value instanceof Date ? encodeURIComponent(value.format()) : typeof(value) === 'string' ? encodeURIComponent(value) : typeof(value) === 'object' ? encodeURIComponent(JSON.stringify(value)) : (value + '') : def || '';
+	return value != null ? value instanceof Date ? encodeURIComponent(value.format()) : typeof(value) === 'string' ? encodeURIComponent(value) : typeof(value) === 'object' ? encodeURIComponent(JSON.stringify(value)) : (value + '') : def ? querystring_encode(def, null, key) : '';
 }
 
 function makehtmlmeta(self) {
@@ -795,7 +870,7 @@ function makehtmlmeta(self) {
 	var title = '';
 
 	if (repo.title)
-		title = repo.title.safehtml();
+		title = (repo.title + '').safehtml();
 
 	if (title) {
 		if (!F.config.$customtitles && self?.controller?.url !== '/')
@@ -806,16 +881,19 @@ function makehtmlmeta(self) {
 	builder += '<title>' + title + '</title>';
 
 	if (repo.description)
-		builder += '<meta name="description" content="' + repo.description.safehtml() + '" />';
+		builder += '<meta name="description" content="' + (repo.description + '').safehtml() + '" />';
 
 	if (repo.keywords)
-		builder += '<meta name="keywords" content="' + repo.keywords.safehtml() + '" />';
+		builder += '<meta name="keywords" content="' + (repo.keywords + '').safehtml() + '" />';
 
 	if (repo.image) {
+		repo.image += '';
 		let tmp = repo.image.substring(0, 6);
 		let src = tmp === 'http:/' || tmp === 'https:' || tmp.substring(0, 2) === '//' ? repo.image : self.controller ? self.controller.hostname(repo.image[0] === '/' ? repo.image : ('/' + repo.image)) : '';
-		if (src)
+		if (src) {
+			src = src.safehtml();
 			builder += '<meta property="og:image" content="' + src + '" /><meta name="twitter:image" content="' + src + '" />';
+		}
 	}
 
 	return builder;

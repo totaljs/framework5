@@ -204,6 +204,23 @@
 - fixed the watcher: it ended after more restarts at once or if the application was busy, a new process is started when the old one ends
 - fixed the watcher: projects with `/public/` in the path, endless restarts with `bundles.debug`, changes made during the start and duplicated errors
 - fixed local `livereload` in the debug mode, it reloads all clients
+- improved performance of `Image`: big JPEG files are read directly in a smaller size (approx. 3x faster, less memory)
+- added `CONF.$imageprocesses` (default: `0` = count of CPU cores), a limit of image converters running at once
+- IMPORTANT: `Image` runs the converter without a shell, `.command()` supports spaces and quotes only (no variables or pipes)
+- IMPORTANT: `Image` commands with the same priority are performed in the order in which they were called (it was reversed)
+- fixed `$.image()`, `Image.pipe()` and `Image.writer()` with a damaged image: the response is `404` instead of a frozen request
+- fixed measuring of damaged images (an upload was frozen), SVG sizes (units, `viewBox`, `stroke-width`) and JPEG with big meta data
+- fixed `Image.trim()`, `.watermark()`, `.identify()`, `.measure()`, `.command()` with the priority `0` and names of files with spaces and apostrophes
+- fixed `CONF.$imagememory`, the limit was in bytes instead of megabytes
+- fixed `file.image()`, it keeps the format of the uploaded file
+- fixed `$.image()`: the format corresponds to `opt.ext` and an incomplete file from the cache is not sent
+- improved performance of `$.view()`: the output of views is not minified again in each request (approx. 5x more requests)
+- IMPORTANT: fixed XSS in views: `@{href('key')}` encodes values and keys from the query, `@{json()}` encodes `<` as `\u003c`
+- fixed views: comparisons, arrow functions and texts with `=` (e.g. `@{model.a === 1 ? 'x' : 'y'}`) printed nothing
+- fixed views: `'+'` in commands in the release mode, `@{helper name(a)}`, variables of nested `@{foreach}`, `@{meta}` with a number and lines in errors
+- IMPORTANT: views can't access to internal variables of the compiler (e.g. `@{name}` or `@{content}`)
+- fixed the watcher in the release mode (`--watcher`), it didn't work: it restarts the app after `F.restart()` or after a crash (with a growing delay)
+- fixed watchers: a script with a different extension than `.js` can't be overwritten with a PID
 
 ========================
 0.0.20

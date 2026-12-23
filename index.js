@@ -127,7 +127,6 @@ global.DEF = {};
 		calls: {},
 		utils: {},
 		mail: {},
-		images: {},
 		querybuilders: {},
 		templates: {},
 		smtp: {},
@@ -389,7 +388,8 @@ function unlink(arr, callback) {
 	CONF.$version = '';
 	CONF.$clearcache = 10;
 	CONF.$imageconverter = 'gm';
-	CONF.$imagememory = 0; // disabled because e.g. GM v1.3.32 throws some error about the memory
+	CONF.$imagememory = 0; // a limit of the memory for the converter, 100 = 1500 MB (0 = without the limit)
+	CONF.$imageprocesses = 0; // max. count of running converters at once (0 = count of CPU cores)
 	CONF.$stats = true;
 
 	CONF.$npmcache = '/var/www/.npm';
@@ -1925,7 +1925,6 @@ F.service = function(count) {
 		F.temporary.views = {};
 		F.temporary.utils = {};
 		F.temporary.calls = {};
-		F.temporary.images = {};
 		F.temporary.templates = {};
 		F.temporary.querybuilders = {};
 

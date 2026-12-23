@@ -25,6 +25,8 @@ const GZIP_CACHE_FILE = 1024 * 1024; // max. size of the file
 const GZIP_CACHE_LIMIT = 1024 * 1024 * 20; // max. size of all compressed files
 const GZIP_PENDING = {};
 
+var IMAGECOUNTER = 0;
+
 const NOCACHE = 'private, no-cache, no-store, max-age=0';
 const VARY = 'Accept-Encoding, Last-Modified, User-Agent';
 
@@ -361,7 +363,7 @@ Controller.prototype.redirect = function(value, permanent) {
 	F.stats.response.redirect++;
 };
 
-Controller.prototype.html = function(value) {
+Controller.prototype.html = function(value, isminified) {
 	var ctrl = this;
 
 	if (ctrl.destroyed)
@@ -370,7 +372,7 @@ Controller.prototype.html = function(value) {
 	ctrl.response.headers['content-type'] = 'text/html';
 
 	if (value != null)
-		ctrl.response.value = ctrl.response.minify && F.config.$minifyhtml ? F.TMinificators.html(value) : value;
+		ctrl.response.value = !isminified && ctrl.response.minify && F.config.$minifyhtml ? F.TMinificators.html(value) : value;
 
 	ctrl.flush();
 	F.stats.response.html++;
@@ -691,7 +693,8 @@ Controller.prototype.view = function(name, model) {
 };
 
 function renderview(view, name, model) {
-	view.controller.html(view.render(name, model));
+	// Views are already minified by the compiler
+	view.controller.html(view.render(name, model), true);
 }
 
 Controller.prototype.file = function(path, download) {
@@ -838,24 +841,31 @@ Controller.prototype.image = function(opt) {
 
 	if (opt.cache) {
 		var tmp = F.path.tmp('img_' + opt.cache + '.' + opt.ext);
-
-		if (!DEBUG && date)
-			ctrl.httpcache(date);
+		var send = function() {
+			if (!DEBUG && date)
+				ctrl.httpcache(date);
+			ctrl.file(tmp);
+		};
 
 		F.Fs.lstat(tmp, function(err) {
 			if (err) {
 				opt.load.call(ctrl, function(stream) {
 					var img = F.TImages.load(stream);
 					opt.image.call(ctrl, img, opt);
-					img.save(tmp, function(err) {
+
+					// Other requests can't read an incomplete file
+					var filename = F.path.tmp('img_' + opt.cache + '_' + process.pid + '_' + (IMAGECOUNTER++) + '.' + opt.ext);
+					var done = function(err) {
 						if (err)
-							ctrl.fallback(404, err);
+							F.Fs.unlink(filename, () => ctrl.fallback(404, err));
 						else
-							ctrl.file(tmp);
-					});
+							send();
+					};
+
+					img.save(filename, err => err ? done(err) : F.Fs.rename(filename, tmp, done));
 				}, opt);
 			} else
-				ctrl.file(tmp);
+				send();
 		});
 	} else {
 
@@ -864,20 +874,34 @@ Controller.prototype.image = function(opt) {
 			var img = F.TImages.load(stream);
 			var response = ctrl.response;
 
+			img.output(opt.ext);
 			opt.image.call(ctrl, img, opt);
-
-			if (ctrl.response.headers.expires)
-				delete response.headers.expires;
-
-			if (!DEBUG && date)
-				ctrl.httpcache(date);
-
-			response.headers.etag = '858' + F.config.$httpetag;
-			response.headers['content-type'] = F.TUtils.getContentType(opt.ext);
-			ctrl.res.writeHead(response.status, response.headers);
-			F.stats.response.stream++;
 			freeonend(ctrl, stream);
-			img.pipe(ctrl.res);
+
+			var output = img.writer();
+
+			// The converter isn't needed when the client is disconnected
+			ctrl.res.once('close', () => output.destroy());
+			output.on('error', err => ctrl.res.headersSent ? ctrl.res.destroy() : ctrl.fallback(404, err));
+
+			// Headers are sent when the image is really created
+			output.once('readable', function() {
+
+				if (ctrl.res.headersSent || ctrl.res.destroyed)
+					return;
+
+				if (response.headers.expires)
+					delete response.headers.expires;
+
+				if (!DEBUG && date)
+					ctrl.httpcache(date);
+
+				response.headers.etag = '858' + F.config.$httpetag;
+				response.headers['content-type'] = F.TUtils.getContentType(opt.ext);
+				ctrl.res.writeHead(response.status, response.headers);
+				F.stats.response.stream++;
+				output.pipe(ctrl.res);
+			});
 		}, opt);
 	}
 };
@@ -2238,7 +2262,10 @@ HttpFile.prototype.pipe = function(stream, opt) {
 };
 
 HttpFile.prototype.image = function(shell) {
-	return F.TImages.load(this.path, shell, this.width, this.height);
+	var img = F.TImages.load(this.path, shell, this.width, this.height);
+	// The uploaded file is stored without the extension
+	this.ext && img.output(this.ext);
+	return img;
 };
 
 HttpFile.prototype.fs = function(storage, fileid, callback, custom, expire) {
