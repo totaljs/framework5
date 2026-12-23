@@ -1991,6 +1991,25 @@ var pool = NEWTHREADPOOL('resize', 4);
 
 `NEWTHREAD()` / `NEWFORK()` without a name attach to the parent from inside the worker script.
 
+### Python scripts
+
+`PYPELINE(name, [options])` starts `/pypelines/{name}.py` in a separate `python3` process and exchanges messages with it through a unix socket (`~/path/file.py` is an absolute path, a text with `\n`, `;` or quotes is executed as inline code). The Python side uses the package `total5` (`import Total5`).
+
+```js
+ON('ready', function() {
+	const python = PYPELINE('detector'); // { type: 'json', autorestart: true }
+	python.on('data', msg => console.log(msg));
+	python.on('error', err => console.log(err)); // a missing file or python3
+	python.send({ id: 1 });
+});
+```
+
+- `options.type`: `json` (default), `text` or `buffer` for received messages.
+- Messages sent before the connection or during a restart wait for the new process. A message received by Python just before its crash is lost.
+- A script which ends is started again: after `0.5` second, repeated crashes are delayed up to `30` seconds. With `autorestart: false` the event `close` is emitted.
+- `python.restart()` starts a new process, `python.close()` stops it. In the `cluster` each process has its own Python.
+- The path of the `/tmp/` directory must be short, the path to the socket is limited to approx. 100 characters.
+
 ### Events
 
 ```js

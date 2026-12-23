@@ -250,6 +250,12 @@
 - fixed `NEWCOMPONENT()`: `component.remove()` closed only half of instances, repeated `instance.remove()` removed another instance
 - fixed `NEWCOMPONENT()`: `instance.send()` with a received message, `message_{input}()` without `message()`, `msg.fromid` and `msg.fromcomponent`
 - fixed `NEWCOMPONENT()`: `replace()` with `0`, `false`, arrays, `null` and unknown variables in the URL encoding
+- improved performance of `PYPELINE()` with big messages
+- improved `PYPELINE()`: each instance has own socket, the same script can be used multiple times and in the `cluster`
+- improved `PYPELINE()`: a crashed script is started again after a delay from `0.5` to `30` seconds
+- added event `error` to `PYPELINE()`, errors without the handler are logged and they can't stop the application
+- fixed `PYPELINE()`: messages sent during the restart, `close()` before the start, `send()` with `undefined` and the option `socket: false`
+- fixed `F.exit()`: Python process was started again and it could stay running
 
 ========================
 0.0.20
