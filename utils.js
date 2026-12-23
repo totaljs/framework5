@@ -173,8 +173,12 @@ exports.parseConfig = function(value) {
 	for (let item of value) {
 
 		let key = item.id || item.key || item.name;
-		let val = item.value || item.val || item.body;
+		let val = item.value == null || item.value === '' ? (item.val || item.body) : item.value;
 		let type = item.type;
+
+		// Values from "F.http({ config: {} })" don't have to be strings
+		if (type && (typeof(val) === 'number' || typeof(val) === 'boolean'))
+			val = val + '';
 
 		switch (type) {
 			case 'number':
@@ -228,7 +232,7 @@ exports.parseConfig = function(value) {
 
 				if (val === 'true' || val === 'false')
 					val = val === 'true';
-				else if (REG_NUMBER.test(val))
+				else if (typeof(val) === 'string' && REG_NUMBER.test(val))
 					val = val.parseFloat();
 
 				cfg[key] = val;

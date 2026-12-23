@@ -1,10 +1,70 @@
 // Total.js HTTP Server handler
 // The MIT License
-// Copyright 2023 (c) Peter Širka <petersirka@gmail.com>
+// Copyright 2023-2026 (c) Peter Širka <petersirka@gmail.com>
 
 'use strict';
 
+const REG_BLACKLIST = /,|;|\||\s/;
+
+var blacklist = { value: '', ips: null, wildcards: null };
+
+// Returns "true" if the IP address is a part of "CONF.$blacklist", e.g. "10.0.0.15, 192.168.1.*"
+exports.isblocked = function(ip) {
+
+	var value = F.config.$blacklist;
+	if (!value || !ip)
+		return false;
+
+	if (value instanceof Array)
+		value = value.join(',');
+
+	if (blacklist.value !== value) {
+		blacklist = { value: value, ips: new Set(), wildcards: [] };
+		for (let item of value.split(REG_BLACKLIST)) {
+			if (item) {
+				if (item[item.length - 1] === '*')
+					blacklist.wildcards.push(item.substring(0, item.length - 1));
+				else
+					blacklist.ips.add(item);
+			}
+		}
+	}
+
+	ip = ip.trim();
+
+	// IPv4 address in the IPv6 format
+	if (ip.startsWith('::ffff:'))
+		ip = ip.substring(7);
+
+	if (blacklist.ips.has(ip))
+		return true;
+
+	for (let item of blacklist.wildcards) {
+		if (ip.startsWith(item))
+			return true;
+	}
+
+	return false;
+};
+
 exports.listen = function(req, res) {
+
+	var ctrl = new F.TController.Controller(req, res);
+
+	// Without this the request wouldn't get any answer
+	try {
+		handle(ctrl);
+	} catch (e) {
+		error(ctrl, e);
+	}
+};
+
+function error(ctrl, err) {
+	F.error(err, null, ctrl.url);
+	ctrl.fallback(500, err);
+}
+
+function handle(ctrl) {
 
 	// req.ip
 	// req.headers
@@ -20,21 +80,19 @@ exports.listen = function(req, res) {
 
 	F.stats.request.request++;
 
-	var ctrl = new F.TController.Controller(req, res);
-
 	if (F.paused.length) {
 		ctrl.fallback(999);
 		return;
 	}
 
-	if (F.config.$blacklist && F.config.$blacklist.includes(ctrl.ip)) {
+	if (F.config.$blacklist && exports.isblocked(ctrl.ip)) {
 		F.stats.request.blocked++;
 		ctrl.fallback(400, 'IP address is blocked');
 		return;
 	}
 
 	if (F.config.$httpreqlimit) {
-		if (F.temporary.ddos[ctrl.ip] > F.config.$httpreqlimit) {
+		if (F.temporary.ddos[ctrl.ip] >= F.config.$httpreqlimit) {
 			F.stats.response.ddos++;
 			ctrl.fallback(503);
 			return;
@@ -48,13 +106,14 @@ exports.listen = function(req, res) {
 	if (F.routes.proxies.length && F.TRouting.lookupproxy(ctrl))
 		return;
 
-	if (F.routes.virtual[ctrl.url]) {
-		F.routes.virtual[ctrl.url](ctrl);
-		return;
-	}
-
 	// Pending requests
 	F.temporary.pending.push(ctrl);
+
+	if (F.routes.virtual[ctrl.url]) {
+		let promise = F.routes.virtual[ctrl.url](ctrl);
+		promise && promise.catch && promise.catch(err => error(ctrl, err));
+		return;
+	}
 
 	if (F.$events.request) {
 
@@ -84,4 +143,4 @@ exports.listen = function(req, res) {
 	// opt.stream = '';
 	// opt.end = '';
 
-};
+}

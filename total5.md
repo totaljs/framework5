@@ -1131,6 +1131,8 @@ CORS();                                                     // allow all — fin
 CORS('https://app.example.com,http://localhost:3000');      // explicit origins
 ```
 
+`CORS('*')` allows requests with cookies from every website too. An application with a cookie session should name its origins explicitly.
+
 ### What controllers should not do
 
 - parse auth tokens when `AUTH()` already did,

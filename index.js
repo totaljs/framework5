@@ -1411,7 +1411,8 @@ F.httpload = function(opt) {
 		return;
 	}
 
-	F.server = F.Http.createServer(F.THttp.listen);
+	// Other protocols than WebSocket (e.g. "Upgrade: h2c") are processed as ordinary requests, older Node.js ignores this option
+	F.server = F.Http.createServer({ shouldUpgradeCallback: req => (/websocket/i).test(req.headers.upgrade) || F.server.listenerCount('upgrade') > 1 }, F.THttp.listen);
 	F.server.on('upgrade', F.TWebSocket.listen);
 
 	CONF.$performance && F.server.on('connection', function(socket) {

@@ -1320,8 +1320,14 @@ exports.ping = function() {
 
 exports.listen = function(req, socket, head) {
 
-	if (!req.headers.upgrade || !F.routes.websockets.length || !REG_WEBSOCKET.test(req.headers.upgrade))
+	if (!req.headers.upgrade || !REG_WEBSOCKET.test(req.headers.upgrade) || (!F.routes.websockets.length && !F.routes.proxies.length)) {
+		// Without this the client would wait for the answer, a custom handler can process the request
+		if (F.server.listenerCount('upgrade') < 2) {
+			socket.on('error', NOOP);
+			socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+		}
 		return;
+	}
 
 	var ctrl = new Controller(req, socket, head);
 
@@ -1335,7 +1341,7 @@ exports.listen = function(req, socket, head) {
 		return;
 	}
 
-	if (F.config.$blacklist && F.config.$blacklist.indexOf(ctrl.ip) !== -1) {
+	if (F.config.$blacklist && F.THttp.isblocked(ctrl.ip)) {
 		F.stats.request.blocked++;
 		ctrl.destroy();
 		return;

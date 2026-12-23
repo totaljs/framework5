@@ -256,6 +256,14 @@
 - added event `error` to `PYPELINE()`, errors without the handler are logged and they can't stop the application
 - fixed `PYPELINE()`: messages sent during the restart, `close()` before the start, `send()` with `undefined` and the option `socket: false`
 - fixed `F.exit()`: Python process was started again and it could stay running
+- fixed `CORS()`: browsers blocked requests with credentials (e.g. `POST` with JSON or `DELETE`), the preflight response contains requested method and headers
+- fixed `CONF.$blacklist`: `10.0.0.15` blocked `10.0.0.1` too, whole addresses are compared and wildcards like `10.0.0.*` are supported
+- fixed HTTP server: requests with `Upgrade: h2c` (e.g. `curl --http2`) and exceptions in `ON('request')` or in merged files stayed without a response
+- fixed HTTP server: interrupted uploads stayed in the memory until the next timeout check
+- fixed HTTP server: `POST`, `PUT`, `PATCH` and `DELETE` to an address with an extension closes the connection without a response, `PROXY()` supports it
+- fixed `PROXY()`: WebSocket didn't work without a `SOCKET` route in the application
+- fixed `CONF.$httpreqlimit`: it allowed one more request
+- fixed `F.http()`: numbers and booleans in the `config` option
 
 ========================
 0.0.20

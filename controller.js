@@ -215,12 +215,6 @@ function Controller(req, res) {
 
 	if (CHECK_DATA[ctrl.method]) {
 
-		if (ctrl.isfile) {
-			ctrl.destroyed = true;
-			ctrl.req.destroy();
-			return;
-		}
-
 		let type = ctrl.headers['content-type'] || '';
 		let index = type.indexOf(';', 10);
 
@@ -1232,6 +1226,12 @@ Controller.prototype.$route = function() {
 
 	if (ctrl.isfile) {
 
+		// Files can be only read
+		if (CHECK_DATA[ctrl.method]) {
+			ctrl.fallback(404);
+			return;
+		}
+
 		if (F.routes.files.length) {
 			let route = F.TRouting.lookupfile(ctrl);
 			if (route) {
@@ -1280,7 +1280,9 @@ Controller.prototype.$route = function() {
 					ctrl.payload.push(chunk);
 			});
 
-			ctrl.req.on('abort', () => ctrl.free());
+			// Interrupted upload
+			ctrl.req.on('error', NOOP);
+			ctrl.req.on('close', () => !ctrl.downloaded && ctrl.free());
 			ctrl.req.on('end', function() {
 
 				ctrl.downloaded = true;

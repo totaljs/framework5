@@ -745,6 +745,17 @@ exports.lookupcors = function(ctrl) {
 	ctrl.response.headers['access-control-expose-headers'] = '*';
 
 	if (ctrl.method === 'OPTIONS') {
+
+		// Browsers don't accept "*" in requests with credentials
+		let method = ctrl.headers['access-control-request-method'];
+		let headers = ctrl.headers['access-control-request-headers'];
+
+		if (method)
+			ctrl.response.headers['access-control-allow-methods'] = method;
+
+		if (headers)
+			ctrl.response.headers['access-control-allow-headers'] = headers;
+
 		ctrl.flush();
 		return false;
 	}
