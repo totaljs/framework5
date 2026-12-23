@@ -202,6 +202,7 @@ Total.run(options);
 
 - In debug mode you **don't need to restart** the server after editing files — the watcher does it on its own (see "After a change" below). When `config` changes, the watcher restarts the whole process.
 - A numeric argument sets the port: `node index.js 8001`.
+- `require('total5/release')({ watcher: true })` runs the release mode with a watcher that doesn't check files: it restarts the app after `F.restart()` or after a crash (the delay grows from 0.5 to 30 seconds) and it ends when its `index.pid` is removed. With `options.watcher = false` the app runs without any watcher, so `F.restart()` does nothing.
 - The debug runner creates `index.js.json`, `index.js.map` and `index.pid` in the project root → they belong in `.gitignore`.
 - In production the app can listen on a unix socket: `options.unixsocket = '/path/app.socket'; options.unixsocket777 = true;`
 
@@ -1719,6 +1720,16 @@ await file.move(filename);        // move to a path
 await file.copy(filename);
 ```
 
+Images are converted by GraphicsMagick (`CONF.$imageconverter`: `gm`, `im` or `magick`), it must be installed:
+
+```js
+file.image().resizecenter(300, 300).quality(85).save(filename, function(err) {
+	// err is set if the image is damaged
+});
+```
+
+Commands are performed by priority, commands with the same priority in the order of calling. At most `CONF.$imageprocesses` converters run at once (`0` = count of CPU cores), other images wait.
+
 The route already requires a session (`+POST`); do not decrypt the token again in the handler.
 
 ### FileStorage
@@ -2158,6 +2169,9 @@ Changing `DEF.onSuccess` changes `$.success()` globally. Do not replace it with 
 | `@{section head}…@{end}` | section content (in a view) |
 | `@{section('head')}` | section output (in the layout) |
 | `@{body}` | view content in the layout |
+| `@{helper name(a, b)}…@{end}` | a local function, it's called via `@{name(1, 2)}` (it must be defined before) |
+| `@{json(model, 'id')}` | JSON in `<script type="application/json" id="id">`, `<` is encoded, so it's safe |
+| `@{repository.name = 'value'}` | assignment, it prints nothing |
 
 Available in views: `model`, `query`, `controller` (`controller.url`), `repository`, `REPO`, `CONF`.
 
