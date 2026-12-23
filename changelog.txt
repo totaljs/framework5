@@ -242,6 +242,14 @@
 - improved performance of extracting bundles, unchanged files of the project are not copied
 - improved `cluster`: bundles are extracted by one process only, other processes wait for it
 - added `bundling` option to `F.http()`, `false` uses already extracted bundles from the `/.src/` directory
+- added support for `exports.render = 'auto'` to `F.TUIBuilder.compile()` and `F.TUIBuilder.download()`
+- improved performance of `F.TUIBuilder`, components are downloaded in parallel and each URL only once
+- fixed `F.TUIBuilder`: missing callback with an invalid schema or component, endless downloading of recursive lists, unavailable components are skipped and logged
+- fixed `F.TUIBuilder`: relative addresses in a downloaded list belong to the server with the list
+- fixed `NEWCOMPONENT()`: loading from `http://` addresses, a missing callback with an error in `exports.install()` after installing of NPM modules
+- fixed `NEWCOMPONENT()`: `component.remove()` closed only half of instances, repeated `instance.remove()` removed another instance
+- fixed `NEWCOMPONENT()`: `instance.send()` with a received message, `message_{input}()` without `message()`, `msg.fromid` and `msg.fromcomponent`
+- fixed `NEWCOMPONENT()`: `replace()` with `0`, `false`, arrays, `null` and unknown variables in the URL encoding
 
 ========================
 0.0.20

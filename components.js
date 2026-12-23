@@ -4,7 +4,10 @@ const REG_ARGS = /\{{1,2}[a-z0-9_.-\s]+\}{1,2}/gi;
 
 function variables(str, data, encoding) {
 
-	if (typeof(str) === 'object') {
+	if (str instanceof Array)
+		return str.map(val => typeof(val) === 'string' ? variables.call(this, val, data, encoding) : val);
+
+	if (str && typeof(str) === 'object') {
 		var obj = {};
 		for (var key in str) {
 			var val = str[key];
@@ -33,10 +36,10 @@ function variables(str, data, encoding) {
 		if (main.variables)
 			val = main.variables[key];
 
-		if (!val && main.variables2)
+		if (val == null && main.variables2)
 			val = main.variables2[key];
 
-		if (!val && main.secrets)
+		if (val == null && main.secrets)
 			val = main.secrets[key];
 
 		/*
@@ -48,7 +51,7 @@ function variables(str, data, encoding) {
 
 		var customencoding = typeof(encoding) === 'function';
 
-		if (!val && data != null && typeof(data) === 'object') {
+		if (val == null && data != null && typeof(data) === 'object') {
 			var nested = key.indexOf('.') !== -1;
 			val = nested ? F.TUtils.get(data, key) : data[key];
 		}
@@ -60,6 +63,11 @@ function variables(str, data, encoding) {
 		} else {
 
 			if (encoding !== 'json') {
+
+				// Unknown variable
+				if (val == null)
+					return text;
+
 				if (val instanceof Date)
 					val = val.format();
 			}
@@ -141,14 +149,16 @@ Component.prototype.create = function(opt, status) {
 
 	t.instances.push(instance);
 	t.onextend && t.onextend(instance);
-	t.make.call(instance, instance, instance.config, status);
+	t.make && t.make.call(instance, instance, instance.config, status);
 	t.oncreate && setImmediate(() => t.oncreate(instance));
 	return instance;
 };
 
 Component.prototype.remove = function() {
 	let t = this;
-	t.instances.wait(function(instance, next) {
+
+	// Instances are removed from the original array
+	t.instances.slice(0).wait(function(instance, next) {
 		instance.remove();
 		setImmediate(next);
 	}, function() {
@@ -207,16 +217,23 @@ Instance.prototype.replace = variables;
 
 Instance.prototype.remove = function() {
 	let t = this;
+	let index = t.module.instances.indexOf(t);
+
+	// Already removed
+	if (index === -1)
+		return;
+
+	t.module.instances.splice(index, 1);
 	t.close && t.close.call(t, true);
 	t.destroy && t.destroy.call(t);
 	t.module.onremove && t.module.onremove(t);
-	let index = t.module.instances.indexOf(t);
-	t.module.instances.splice(index, 1);
 };
 
 Instance.prototype.input = function(input, data, callback) {
 	let t = this;
-	if (t.message) {
+	let fn = t['message_' + input];
+
+	if (t.message || fn) {
 
 		let msg = t.newmessage(data);
 		msg.input = input;
@@ -229,16 +246,13 @@ Instance.prototype.input = function(input, data, callback) {
 			msg.error = tmp.error;
 		}
 
-		t.message(msg);
-		let fn = t['message_' + input];
-		fn && fn(msg);
+		t.message && t.message(msg);
+		fn && fn.call(t, msg);
 	}
 };
 
 Instance.prototype.send = function(output, data) {
-	let msg = data instanceof Message ? data : this.newmessage();
-	msg.output = output;
-	msg.data = data;
+	let msg = data instanceof Message ? data : this.newmessage(data);
 	msg.send(output);
 };
 
@@ -246,8 +260,8 @@ Instance.prototype.newmessage = function(data) {
 	var t = this;
 	var msg = new Message();
 	msg.from = msg.instance = t;
-	msg.fromid = msg.id;
-	msg.fromcomponent = msg.component;
+	msg.fromid = t.id;
+	msg.fromcomponent = t.module.id || t.module.name;
 	msg.data = data instanceof Message ? data.data : data;
 	return msg;
 };
@@ -305,14 +319,16 @@ exports.compile = function(html, callback) {
 		})
 	}
 
-	if ((/^http(s)\:\/\//i).test(html)) {
+	if ((/^https?:\/\//i).test(html)) {
 		let opt = {};
 		opt.url = html;
 		opt.callback = function(err, response) {
 			if (err)
 				callback(err);
+			else if (response.status !== 200)
+				callback(new Error('HTTP status ' + response.status));
 			else
-				exports.compile(response.body, callback);
+				compile(response.body || '', callback);
 		};
 		REQUEST(opt);
 		return;
@@ -323,10 +339,15 @@ exports.compile = function(html, callback) {
 			if (err)
 				callback(err);
 			else
-				exports.compile(response, callback);
+				compile(response, callback);
 		});
 		return;
 	}
+
+	compile(html, callback);
+};
+
+function compile(html, callback) {
 
 	var meta = html.parseComponent({ readme: '<readme>', settings: '<settings>', css: '<style>', be: '<script total>', be2: '<script node>', js: '<script>', html: '<body>', schema: '<schema>', template: '<template>' });
 	var node = (meta.be || meta.be2 || '').trim().replace(/\n\t/g, '\n');
@@ -362,26 +383,32 @@ exports.compile = function(html, callback) {
 		});
 	}, function() {
 
-		com.inputschemas = {};
-		com.outputschemas = {};
+		try {
 
-		if (com.inputs) {
-			for (let m of com.inputs) {
-				if (m.schema)
-					com.inputschemas[m.id] = m.schema.toJSONSchema();
+			com.inputschemas = {};
+			com.outputschemas = {};
+
+			if (com.inputs) {
+				for (let m of com.inputs) {
+					if (m.schema)
+						com.inputschemas[m.id] = m.schema.toJSONSchema();
+				}
 			}
-		}
 
-		if (com.outputs) {
-			for (let m of com.outputs) {
-				if (m.schema)
-					com.outputschemas[m.id] = m.schema.toJSONSchema();
+			if (com.outputs) {
+				for (let m of com.outputs) {
+					if (m.schema)
+						com.outputschemas[m.id] = m.schema.toJSONSchema();
+				}
 			}
-		}
 
-		com.install && com.install.call(com, com);
+			com.install && com.install.call(com, com);
+
+		} catch (e) {
+			callback(e);
+			return;
+		}
 
 		callback(null, com);
 	});
-
-};
+}
