@@ -161,26 +161,20 @@ FUNC.bundle = function(filename) {
 	ignore['/tmp/'] = 1;
 	ignore['/.src/'] = 1;
 
-	if (filename[0] !== '/')
-		ignore['/' + filename] = 1;
-	else
-		ignore[filename] = 1;
-
 	ignore['/.git/'] = 1;
 
 	if (filename.toLowerCase().lastIndexOf('.bundle') === -1)
 		filename += '.bundle';
 
-	ignore[filename] = 1;
-	F.backup(filename, DIR, done, path => ignore[path] == null);
+	// The previous bundle
+	ignore[filename[0] === '/' ? filename : ('/' + filename)] = 1;
+
+	// The framework changes the current directory
+	F.backup(F.Path.resolve(DIR, filename), DIR, done, path => ignore[path] == null);
 };
 
 FUNC.extract = function(filename) {
-	let stats = F.Fs.lstatSync(filename);
-	if (stats.isDirectory())
-		done();
-	else
-		F.restore(filename || 'app.bundle', DIR, done);
+	F.restore(F.Path.resolve(DIR, filename || 'app.bundle'), DIR, done);
 };
 
 FUNC.minify = function(filename) {

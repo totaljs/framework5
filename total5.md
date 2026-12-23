@@ -1766,6 +1766,19 @@ $.filefs('files', id);                    // send it back (controller)
 FILESTORAGE('files').remove(id);
 ```
 
+### Backup and restore of a directory
+
+```js
+// The filter is optional, a rejected directory is not read
+var res = await F.backup(PATH.root('app.bk'), PATH.root(), null, (path, isdirectory) => path !== '/node_modules/' && path !== '/tmp/');
+// res.files, res.size, res.skipped (unreadable files)
+
+await F.restore(PATH.root('app.bk'), PATH.tmp('app'));
+```
+
+- `.git`, `.gitignore`, `.npmignore` and `.DS_Store` are never a part of the backup. File permissions and dates are not stored.
+- `F.restore()` overwrites existing files, but it doesn't remove other files in the target. A damaged backup returns an error after all readable files are restored.
+
 ### Signed download ids
 
 When files are served from a public `FILE` route, sign the id so clients cannot guess keys:

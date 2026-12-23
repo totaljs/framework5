@@ -227,6 +227,14 @@
 - IMPORTANT: `LDAP()` returns an error for an empty password and for every unsuccessful state of the search (e.g. size limit or unknown DN)
 - fixed `LDAP()`: incomplete or invalid responses, closed connections, logins with diacritics, empty values and modifying of options
 - fixed default port in `LDAP()` for a secured connection (`636`)
+- improved performance of `F.backup()` and `F.restore()`: small files are processed in parallel and directories rejected by the filter are not read
+- improved `F.backup()`: the previous backup is replaced when the new one is complete, `response.skipped` contains unreadable files
+- IMPORTANT: `F.restore()` returns an error if the backup is damaged or incomplete, other files are restored (`response.skipped` contains damaged files)
+- fixed security issue in `F.restore()`: paths like `/../file.txt` can't be written outside of the target directory
+- fixed `F.restore()`: the callback is called when all files are written, missing backups, names with `:` and memory consumption with big files
+- fixed `F.backup()`: ignored files with `.git` anywhere in the path (e.g. `/peter.github.io/`), a backup of itself, relative paths, unwritable targets and unreadable files
+- fixed `FileStorage.restore()`: a missing backup doesn't remove current files
+- fixed command `total5 bundle <filename>`: the previous bundle was a part of the new one
 
 ========================
 0.0.20

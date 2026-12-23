@@ -1142,7 +1142,15 @@ FP.restore = function(filename, callback) {
 };
 
 FP._restore = function(filename, callback) {
+
 	var self = this;
+
+	// Current files can't be removed if the backup doesn't exist
+	if (typeof(filename) === 'string' && !F.Fs.existsSync(filename)) {
+		callback(new Error('Backup not found: ' + filename));
+		return;
+	}
+
 	self.pause = true;
 	self.clear(function() {
 		self.pause = true;

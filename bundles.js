@@ -94,7 +94,10 @@ function extract(callback) {
 				var pathupdate = '/updates/';
 				var pathstartup = '/startup';
 
-				F.restore(filename, target, resume, function(p, dir) {
+				F.restore(filename, target, function(err) {
+					err && F.error(err, 'bundles', filename);
+					resume();
+				}, function(p, dir) {
 
 					if (dir) {
 						if (!p.startsWith(dbpath) && META.directories.indexOf(p) === -1)
