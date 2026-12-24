@@ -203,6 +203,7 @@ Total.run(options);
 - In debug mode you **don't need to restart** the server after editing files — the watcher does it on its own (see "After a change" below). When `config` changes, the watcher restarts the whole process.
 - A numeric argument sets the port: `node index.js 8001`.
 - `require('total5/release')({ watcher: true })` runs the release mode with a watcher that doesn't check files: it restarts the app after `F.restart()` or after a crash (the delay grows from 0.5 to 30 seconds) and it ends when its `index.pid` is removed. With `options.watcher = false` the app runs without any watcher, so `F.restart()` does nothing.
+- When the app gets `SIGTERM`/`SIGINT` (or `F.exit()` is called) in the release mode, it refuses new connections and finishes running requests, max. `CONF.$exittimeout` seconds (default: `5`, `0` = without waiting). Opened WebSockets and long streams are closed. Another signal (after a second) ends the app immediately. The timeout of the process manager (e.g. `docker stop`, 10 seconds) must be longer.
 - The debug runner creates `index.js.json`, `index.js.map` and `index.pid` in the project root → they belong in `.gitignore`.
 - In production the app can listen on a unix socket: `options.unixsocket = '/path/app.socket'; options.unixsocket777 = true;`
 
@@ -993,6 +994,8 @@ $.response.headers['X-Robots-Tag'] = 'noindex, nofollow';
 $.response.headers['Content-Disposition'] = 'attachment; filename="example.html"';
 $.response.minify = false;   // turns off minification of the HTML/JS response
 ```
+
+The CSS minificator (`<style>` in views, `U.minify_css()`) unwraps nested rules (`.a { &:hover { … } .b { … } @media … { … } }`) and supports variables: `$color: red;` and `color: $color || blue;`. Strings and `url()` stay unchanged.
 
 ### An HTML 404 page (instead of JSON)
 
@@ -1990,6 +1993,8 @@ var worker = NEWTHREAD('resize');        // worker_threads, file: workers/resize
 var fork = NEWFORK('import');            // child_process.fork
 var pool = NEWTHREADPOOL('resize', 4);
 ```
+
+A worker of the pool which ends is replaced, a worker which crashes again and again is started with a delay (0.5 to 30 seconds). `pool.kill()` ends all workers, `F.exit()` does it automatically.
 
 `NEWTHREAD()` / `NEWFORK()` without a name attach to the parent from inside the worker script.
 

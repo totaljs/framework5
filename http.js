@@ -49,6 +49,10 @@ exports.isblocked = function(ip) {
 
 exports.listen = function(req, res) {
 
+	// The process is ending, clients must use a new connection for next requests
+	if (F.isexited)
+		res.setHeader('Connection', 'close');
+
 	var ctrl = new F.TController.Controller(req, res);
 
 	// Without this the request wouldn't get any answer
@@ -62,6 +66,10 @@ exports.listen = function(req, res) {
 function error(ctrl, err) {
 	F.error(err, null, ctrl.url);
 	ctrl.fallback(500, err);
+}
+
+function proxyclose() {
+	F.internal.proxies--;
 }
 
 function handle(ctrl) {
@@ -103,8 +111,12 @@ function handle(ctrl) {
 			F.temporary.ddos[ctrl.ip] = 1;
 	}
 
-	if (F.routes.proxies.length && F.TRouting.lookupproxy(ctrl))
+	if (F.routes.proxies.length && F.TRouting.lookupproxy(ctrl)) {
+		// Proxies aren't in pending requests, but F.exit() must wait for them
+		F.internal.proxies++;
+		ctrl.res.on('close', proxyclose);
 		return;
+	}
 
 	// Pending requests
 	F.temporary.pending.push(ctrl);

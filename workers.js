@@ -3,6 +3,9 @@
 // Copyright 2023-2026 (c) Peter Širka <petersirka@gmail.com>
 
 const HEADER = { cwd: '' };
+const CRASH_DELAY = 500; // a delay after the second crash in a row, it's doubled after each next crash
+const CRASH_MAXDELAY = 30000;
+const CRASH_RESET = 10000; // the worker is stable after this time
 
 function process_thread() {
 
@@ -87,18 +90,54 @@ exports.createpool = function(name, count, isfork) {
 		}
 	};
 
+	// Internal: it's executed from "F.exit()" too
+	pool.kill = function(signal) {
+		pool.killed = true;
+		for (let timeout of timeouts)
+			clearTimeout(timeout);
+		timeouts.clear();
+		for (let worker of pool.workers)
+			worker.kill(signal);
+	};
+
+	const timeouts = new Set();
+
 	F.workers[name] = pool;
+
+	var create = function(crashes) {
+		const worker = isfork ? exports.createfork(name) : exports.createthread(name);
+		worker.$pool = pool;
+		worker.$released = true;
+		worker.$crashes = crashes;
+		worker.$started = Date.now();
+		worker.release = release(worker);
+		pool.workers.push(worker);
+	};
 
 	var release = function(worker) {
 		worker.on('exit', function() {
 			const index = pool.workers.indexOf(worker);
 			index !== -1 && pool.workers.splice(index, 1);
-			const replacement = isfork ? exports.createfork(name) : exports.createthread(name);
-			replacement.$pool = pool;
-			replacement.$released = true;
-			replacement.release = release(replacement);
-			pool.workers.push(replacement);
-			pool.next();
+
+			if (pool.killed)
+				return;
+
+			// The first replacement is immediate, a worker which ends again and again is started with a delay
+			const crashes = Date.now() - worker.$started > CRASH_RESET ? 0 : worker.$crashes;
+
+			if (!crashes) {
+				create(1);
+				pool.next();
+				return;
+			}
+
+			const timeout = setTimeout(function() {
+				timeouts.delete(timeout);
+				create(crashes + 1);
+				pool.next();
+			}, Math.min(CRASH_DELAY * Math.pow(2, crashes - 1), CRASH_MAXDELAY));
+
+			timeouts.add(timeout);
 		});
 
 		return function() {
@@ -108,13 +147,8 @@ exports.createpool = function(name, count, isfork) {
 
 	};
 
-	for (let i = 0; i < count; i++) {
-		const worker = isfork ? exports.createfork(name) : exports.createthread(name);
-		worker.$pool = pool;
-		worker.$released = true;
-		worker.release = release(worker);
-		pool.workers.push(worker);
-	}
+	for (let i = 0; i < count; i++)
+		create(0);
 
 	pool.exec = function(fn) {
 		if (fn) {

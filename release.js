@@ -86,6 +86,16 @@ function runwatching() {
 		const child = app = F.Child.fork(FILENAME, arr, { env: Object.assign({}, process.env, { TOTAL_WATCHER: '1' }) });
 
 		child.on('message', function(msg) {
+
+			// The app finishes running requests
+			if (msg && msg.TYPE === 'total:stopping') {
+				if (stoptimeout) {
+					clearTimeout(stoptimeout);
+					stoptimeout = setTimeout(() => child.kill('SIGKILL'), msg.timeout + STOP_TIMEOUT);
+				}
+				return;
+			}
+
 			switch (msg) {
 				case 'total:eaddrinuse':
 					// Another process uses the port, it doesn't make sense to continue

@@ -78,6 +78,7 @@ global.DEF = {};
 		ticks: 0,
 		counter: 0,
 		uid: 1,
+		proxies: 0, // running requests of PROXY()
 		interval: null // setInterval identifier
 	};
 
@@ -362,6 +363,7 @@ function unlink(arr, callback) {
 	CONF.$httpmaxsize = 256; // kB
 	CONF.$httprangebuffer = 5120; // 5 MB
 	CONF.$httptimeout = 5; // 5 seconds
+	CONF.$exittimeout = 5; // max. time in seconds for finishing of running requests before the end of the process (0 = without waiting)
 	CONF.$httpfiles = { flac: true, jpg: true, jpeg: true, png: true, gif: true, ico: true, wasm: true, js: true, mjs: true, css: true, txt: true, xml: true, woff: true, woff2: true, otf: true, ttf: true, eot: true, svg: true, zip: true, rar: true, pdf: true, docx: true, xlsx: true, doc: true, xls: true, html: true, htm: true, appcache: true, manifest: true, map: true, ogv: true, ogg: true, mp4: true, mp3: true, webp: true, webm: true, swf: true, package: true, json: true, ui: true, md: true, m4v: true, jsx: true, heif: true, heic: true, ics: true, ts: true, m3u8: true, wav: true, xsd: true, xsl: true, xslt: true, ipynb: true, ijsnb: true, log: true, webmanifest: true };
 	CONF.$httpchecktypes = true; // for multipart data only
 	CONF.$httpmaxage = 60; // in seconds
@@ -517,8 +519,16 @@ function unlink(arr, callback) {
 		} else if (!name && err.name)
 			name = err.name;
 
+		let stack = typeof(err.stack) === 'string' ? err.stack : '';
+
 		err = err.toString();
-		console.log('ERROR ======= ' + (NOW.format('yyyy-MM-dd HH:mm:ss')) + ': ' + (name ? name + ' ---> ' : '') + err + (url ? (' (' + url + ')') : ''), err.stack ? err.stack : '');
+
+		// The stack usually starts with the message
+		if (stack.startsWith(err))
+			stack = stack.substring(err.length);
+
+		stack = stack.trimEnd();
+		console.log('ERROR ======= ' + (NOW.format('yyyy-MM-dd HH:mm:ss')) + ': ' + (name ? name + ' ---> ' : '') + err + (url ? (' (' + url + ')') : '') + (stack ? ((stack[0] === '\n' ? '' : '\n') + stack) : ''));
 
 		var obj = { error: err, name: name, url: url, date: NOW };
 
@@ -2314,7 +2324,7 @@ F.extend = function(proto, name, fn) {
 
 	let target = null;
 
-	switch(proto.toLowerCase().replace(/\-\_\s/g, '')) {
+	switch(proto.toLowerCase().replace(/[-_\s]/g, '')) {
 		case '$':
 		case 'options':
 			target = F.TBuilders.Options;
@@ -2345,10 +2355,10 @@ F.extend = function(proto, name, fn) {
 			target = F.TViewEngine.View;
 			break;
 		case 'querybuilder':
-			target = T.TQueryBuilder.QueryBuilder;
+			target = F.TQueryBuilder.QueryBuilder;
 			break;
 		case 'database':
-			target = T.TQueryBuilder.Controller;
+			target = F.TQueryBuilder.Controller;
 			break;
 	}
 
@@ -2367,12 +2377,79 @@ F.restart = function() {
 	process.send && process.send('total:restart');
 };
 
+// Running requests are finished before the end of the process (max. "CONF.$exittimeout" seconds, not in the debug mode)
 F.exit = function(signal = 15) {
 
-	if (F.isexited)
+	if (F.isexited) {
+		// Another signal ends the process immediately, but not the same signal delivered twice (e.g. from the terminal and from the watcher)
+		if (F.internal.exiting && Date.now() - F.internal.exiting > 1000)
+			exit(signal);
 		return;
+	}
 
 	F.isexited = true;
+
+	var primary = F.Cluster.isPrimary && F.TCluster.isrunning();
+	var timeout = DEBUG && !primary ? 0 : ((+F.config.$exittimeout || 0) * 1000);
+
+	if (timeout <= 0 || (!F.server && !primary)) {
+		exit(signal);
+		return;
+	}
+
+	var beg = F.internal.exiting = Date.now();
+
+	// The watcher must wait too
+	if (process.send && process.connected) {
+		try {
+			process.send({ TYPE: 'total:stopping', timeout: timeout }, NOOP);
+		} catch {}
+	}
+
+	var running = primary;
+
+	if (primary)
+		F.TCluster.stop(timeout, () => running = false);
+
+	if (F.server) {
+
+		// New connections are refused
+		F.server.close();
+
+		// Clients must not send next requests through the same connection
+		for (let ctrl of F.temporary.pending) {
+			if (ctrl && !ctrl.res.headersSent)
+				ctrl.res.setHeader('Connection', 'close');
+		}
+	}
+
+	var check = function() {
+
+		if (F.internal.exited)
+			return;
+
+		if (F.server) {
+			F.server.closeIdleConnections && F.server.closeIdleConnections();
+			if (!primary)
+				running = F.internal.proxies > 0 || F.temporary.pending.some(ctrl => ctrl && !ctrl.destroyed && !ctrl.released);
+		}
+
+		// The cluster has own limit according to forks
+		if (running && (primary || Date.now() - beg < timeout))
+			setTimeout(check, 50);
+		else
+			exit(signal);
+	};
+
+	check();
+};
+
+function exit(signal) {
+
+	if (F.internal.exited)
+		return;
+
+	F.internal.exited = true;
 
 	for (let m in F.workers) {
 		let worker = F.workers[m];
@@ -2418,7 +2495,7 @@ F.exit = function(signal = 15) {
 	}
 
 	setTimeout(() => process.exit(1), 300);
-};
+}
 
 F.filestorage = function(name) {
 	if (F.filestorages[name])
@@ -2720,9 +2797,17 @@ function forcestop() {
 	F.exit();
 }
 
+// The process is ending right now, so nothing can wait
+function forceexit() {
+	if (!F.isexited || F.internal.exiting) {
+		F.isexited = true;
+		exit(15);
+	}
+}
+
 process.on('SIGTERM', forcestop);
 process.on('SIGINT', forcestop);
-process.on('exit', forcestop);
+process.on('exit', forceexit);
 
 process.on('unhandledRejection', function(e) {
 	F.error(e.stack, '');

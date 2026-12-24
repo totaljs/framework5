@@ -141,7 +141,7 @@ Test.push('Minifactors', function(next) {
 	});
 
 	arr.push(function(resume) {
-		correct = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport"content="width=device-width, initial-scale=1.0"><title>Document</title><!--this is a comment--></head><body><!--Now put whatever you want here--></body></html>';
+		correct = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport"content="width=device-width, initial-scale=1.0"><title>Document</title><!--this is a comment--></head><body><!--Now put whatever\nyou want here--></body></html>';
 		Total.Fs.readFile(PATH.public('index2.html'), function(err, data) {
 			if (data)
 				value = data.toString();

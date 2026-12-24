@@ -264,6 +264,16 @@
 - fixed `PROXY()`: WebSocket didn't work without a `SOCKET` route in the application
 - fixed `CONF.$httpreqlimit`: it allowed one more request
 - fixed `F.http()`: numbers and booleans in the `config` option
+- improved `F.exit()`: running requests are finished before the end of the process (also in the `cluster` and with the watcher in the release mode), the debug mode doesn't wait
+- added `CONF.$exittimeout`, max. time in seconds for finishing of running requests (default: `5`, `0` disables it)
+- fixed `F.error()`: the log contains the stack of the error
+- fixed `F.extend()` for `querybuilder` and `database`
+- fixed `NEWTHREADPOOL()`: forks stayed running after `F.exit()`, a crashed worker is started again with a delay from `0.5` to `30` seconds
+- added `pool.kill()` to `NEWTHREADPOOL()`
+- rewritten JavaScript minificator: it supports a code without semicolons, regular expressions and nested templates, it's 2x faster and a broken result is replaced with the original code
+- rewritten CSS minificator: it keeps strings, `url()` and `!important` unchanged, nested rules are unwrapped correctly (declarations of the parent, `&`, more selectors, `@media`)
+- fixed CSS variables: `$name || default` can contain spaces and variables can be used in brackets and in other variables
+- fixed minification of HTML: an empty or very short `<style>` changed the content behind it
 
 ========================
 0.0.20

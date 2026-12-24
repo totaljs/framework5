@@ -11,6 +11,7 @@ var OPTIONS = {};
 var THREADS = 0;
 var MASTER = null;
 var CONTINUE = false;
+var STOPPED = null; // stopping of the cluster
 var STATS = [];
 var TIMEOUTS = {};
 var BUNDLING = true; // true: the next fork extracts bundles, {Fork}: the fork is extracting them, null: extracted
@@ -49,6 +50,47 @@ exports.restart = function(index) {
 			console.log('======= ' + (new Date().format('yyyy-MM-dd HH:mm:ss')) + ': restarted thread with index "{0}"'.format(index));
 	}
 };
+
+// Internal: "true" if forks can finish running requests
+exports.isrunning = function() {
+	return OPTIONS.release && FORKS.length > 0;
+};
+
+// Internal: it's executed from "F.exit()"
+exports.stop = function(timeout, callback) {
+
+	var pending = 0;
+
+	var done = function() {
+		if (--pending === 0) {
+			clearTimeout(STOPPED.timer);
+			callback();
+		}
+	};
+
+	STOPPED = { timeout: timeout };
+
+	for (let key in TIMEOUTS)
+		clearTimeout(TIMEOUTS[key]);
+
+	for (let fork of FORKS) {
+		if (fork && !fork.isDead()) {
+			pending++;
+			fork.once('exit', done);
+			fork.process.kill('SIGTERM');
+		}
+	}
+
+	if (pending)
+		STOPPED.timer = setTimeout(killforks, timeout + 1000);
+	else
+		callback();
+};
+
+function killforks() {
+	for (let fork of FORKS)
+		fork && !fork.isDead() && fork.process.kill('SIGKILL');
+}
 
 function master(opt) {
 
@@ -274,6 +316,17 @@ function message(m) {
 		return;
 	}
 
+	// The fork finishes running requests, its config can contain a longer limit
+	if (m.TYPE === 'total:stopping') {
+		if (STOPPED && m.timeout > STOPPED.timeout) {
+			STOPPED.timeout = m.timeout;
+			clearTimeout(STOPPED.timer);
+			STOPPED.timer = setTimeout(killforks, m.timeout + 1000);
+			process.send && process.connected && process.send(m, NOOP);
+		}
+		return;
+	}
+
 	if (m.TYPE === 'master') {
 		if (MASTER && MASTER[m.name]) {
 			for (let i = 0, length = MASTER[m.name].length; i < length; i++)
@@ -314,6 +367,9 @@ function message(m) {
 
 function exec(index) {
 
+	if (STOPPED)
+		return;
+
 	if (TIMEOUTS[index]) {
 		clearTimeout(TIMEOUTS[index]);
 		delete TIMEOUTS[index];
@@ -326,7 +382,8 @@ function exec(index) {
 	fork.on('exit', function() {
 		release(fork);
 		FORKS[index] = null;
-		TIMEOUTS[index] = setTimeout(exports.restart, 1000, index);
+		if (!STOPPED)
+			TIMEOUTS[index] = setTimeout(exports.restart, 1000, index);
 	});
 
 	if (FORKS[index] === undefined)
